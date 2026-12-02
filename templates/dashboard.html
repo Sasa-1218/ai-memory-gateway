@@ -778,13 +778,13 @@
                     </div>
                     <p id="legacy-boundary-note" role="status" style="margin:8px 0;color:var(--text-muted);">尚未读取，未对数据进行修改。</p>
                     <details style="margin:8px 0;"><summary>核对现有摘要末尾</summary><pre id="legacy-boundary-summary-tail" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;"></pre></details>
-                    <div id="legacy-boundary-candidates" style="display:grid;gap:8px;"></div>
                     <div id="legacy-boundary-pagination" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px;">
                         <button type="button" id="legacy-boundary-prev" class="btn btn-sm" disabled>上一页</button>
                         <label>第 <input type="number" id="legacy-boundary-page" class="input" min="1" value="1" style="width:65px;"> 页 <span id="legacy-boundary-page-count"></span></label>
                         <button type="button" id="legacy-boundary-jump" class="btn btn-sm">跳转</button>
                         <button type="button" id="legacy-boundary-next" class="btn btn-sm" disabled>下一页</button>
                     </div>
+                    <div id="legacy-boundary-candidates" style="display:grid;gap:8px;margin-top:10px;max-height:55vh;overflow-y:auto;overscroll-behavior:contain;"></div>
                 </div>
                 <div class="card">
                     <h4 style="margin-bottom: 12px;">新建对话线</h4>

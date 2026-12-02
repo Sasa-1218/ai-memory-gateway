@@ -34,6 +34,9 @@
         resetSelection();
         const area = el('legacy-boundary-candidates');
         area.replaceChildren();
+        area.scrollTop = 0;
+        el('legacy-boundary-prev').disabled = true;
+        el('legacy-boundary-next').disabled = true;
         const day = el('legacy-boundary-day').value;
         const query = el('legacy-boundary-query').value.trim();
         setNote('正在定位候选消息（只读）…');
@@ -65,6 +68,7 @@
                 const radio = document.createElement('input');
                 radio.type = 'radio'; radio.name = 'legacyBoundaryCandidate'; radio.value = String(candidate.id);
                 radio.addEventListener('change', () => {
+                    if (request !== serial || !stateToken || confirming) return;
                     chosenId = candidate.id;
                     el('legacy-boundary-confirm').hidden = false;
                     el('legacy-boundary-confirm').disabled = false;
@@ -120,7 +124,12 @@
         el('legacy-boundary-read').addEventListener('click', () => load(1));
         el('legacy-boundary-day').addEventListener('change', () => load(1));
         el('legacy-boundary-query').addEventListener('input', () => {
-            if (!confirming) { ++serial; resetSelection(); setNote('搜索条件已修改，点击定位或回车。'); }
+            if (!confirming) {
+                ++serial; resetSelection();
+                el('legacy-boundary-candidates').replaceChildren();
+                page = 1; totalPages = 1; showPagination();
+                setNote('搜索条件已修改，点击定位或回车。');
+            }
         });
         el('legacy-boundary-query').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); load(1); } });
         el('legacy-boundary-prev').addEventListener('click', () => load(page - 1));
