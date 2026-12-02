@@ -9,6 +9,19 @@ be re-persisted or treated as fresh results.
 from __future__ import annotations
 
 
+def trailing_client_user(messages: list) -> dict | None:
+    """Return the user message only when user is the request tail.
+
+    Full-history clients resend older user messages during tool continuation.
+    Those older users are historical and must not be appended after fresh tool
+    results.
+    """
+    non_system = [m for m in messages if m.get("role") != "system"]
+    if non_system and non_system[-1].get("role") == "user":
+        return non_system[-1]
+    return None
+
+
 def trailing_client_tool_chain(messages: list) -> tuple[dict | None, list[dict]]:
     """Return the trailing assistant(tool_calls) and contiguous tool results.
 
