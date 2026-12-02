@@ -3166,6 +3166,59 @@ async def get_conversation_messages(session_id: str, limit: int | None = 100):
         return [dict(r) for r in rows]
 
 
+async def get_partition_conversation_messages(
+    session_id: str,
+    checkpoint_user_id: int | None,
+    recent_user_rounds: int,
+):
+    """Read only the raw history needed by the partition builder."""
+    rounds = max(1, int(recent_user_rounds))
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        if checkpoint_user_id is not None:
+            rows = await conn.fetch("""
+                WITH continuity_cutoff AS (
+                    SELECT id
+                    FROM conversations
+                    WHERE session_id = $1
+                      AND role = 'user'
+                      AND id <= $2
+                    ORDER BY created_at DESC, id DESC
+                    OFFSET 2
+                    LIMIT 1
+                )
+                SELECT c.id, c.role, c.content, c.metadata, c.created_at
+                FROM conversations c
+                LEFT JOIN continuity_cutoff ON TRUE
+                WHERE c.session_id = $1
+                  AND c.id >= COALESCE(continuity_cutoff.id, 0)
+                ORDER BY c.created_at ASC, c.id ASC
+            """, session_id, int(checkpoint_user_id))
+            return [dict(r) for r in rows]
+
+        rows = await conn.fetch("""
+            WITH cutoff AS (
+                SELECT id
+                FROM conversations
+                WHERE session_id = $1
+                  AND role = 'user'
+                ORDER BY created_at DESC, id DESC
+                OFFSET $2
+                LIMIT 1
+            )
+            SELECT c.id, c.role, c.content, c.metadata, c.created_at
+            FROM conversations c
+            LEFT JOIN cutoff ON TRUE
+            WHERE c.session_id = $1
+              AND (
+                    cutoff.id IS NULL
+                    OR c.id >= cutoff.id
+                  )
+            ORDER BY c.created_at ASC, c.id ASC
+        """, session_id, rounds - 1)
+        return [dict(r) for r in rows]
+
+
 # ============================================================
 # 分区缓存状态管理
 # ============================================================
