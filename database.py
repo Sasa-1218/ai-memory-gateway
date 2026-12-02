@@ -3011,12 +3011,26 @@ async def get_partition_conversation_messages(
     pool = await get_pool()
     async with pool.acquire() as conn:
         if checkpoint_user_id is not None:
+            # Keep at most three completed user rounds immediately before the
+            # checkpoint for conversational continuity. Everything older is
+            # already represented by the summary and stays in DB as provenance.
             rows = await conn.fetch("""
-                SELECT id, role, content, metadata, created_at
-                FROM conversations
-                WHERE session_id = $1
-                  AND id > $2
-                ORDER BY created_at ASC, id ASC
+                WITH continuity_cutoff AS (
+                    SELECT id
+                    FROM conversations
+                    WHERE session_id = $1
+                      AND role = 'user'
+                      AND id <= $2
+                    ORDER BY created_at DESC, id DESC
+                    OFFSET 2
+                    LIMIT 1
+                )
+                SELECT c.id, c.role, c.content, c.metadata, c.created_at
+                FROM conversations c
+                LEFT JOIN continuity_cutoff ON TRUE
+                WHERE c.session_id = $1
+                  AND c.id >= COALESCE(continuity_cutoff.id, 0)
+                ORDER BY c.created_at ASC, c.id ASC
             """, session_id, int(checkpoint_user_id))
             return [dict(r) for r in rows]
 
@@ -3027,7 +3041,7 @@ async def get_partition_conversation_messages(
                 WHERE session_id = $1
                   AND role = 'user'
                 ORDER BY created_at DESC, id DESC
-                OFFSET $2 - 1
+                OFFSET $2
                 LIMIT 1
             )
             SELECT c.id, c.role, c.content, c.metadata, c.created_at
@@ -3039,7 +3053,7 @@ async def get_partition_conversation_messages(
                     OR c.id >= cutoff.id
                   )
             ORDER BY c.created_at ASC, c.id ASC
-        """, session_id, rounds)
+        """, session_id, rounds - 1)
         return [dict(r) for r in rows]
 
 
