@@ -60,7 +60,7 @@ from memory_inspector import (
     make_result,
     matched_terms,
 )
-from tool_chain import trailing_client_tool_chain, reconcile_active_tool_results
+from tool_chain import trailing_client_tool_chain, trailing_client_user, reconcile_active_tool_results
 
 # ============================================================
 # 配置项 —— 全部从环境变量读取，部署时在云平台面板里设置
@@ -4777,13 +4777,19 @@ async def chat_completions(request: Request):
         trailing_client_assistant, trailing_client_tools = trailing_client_tool_chain(messages)
         # 普通assistant仍由DB恢复，避免重复。
         client_new_msgs = [m for m in client_new_msgs if m.get("role") != "assistant"]
-        # 分区模式下DB已有完整历史，客户端发来的旧user是冗余的，只保留最后一条
+        # 只有请求本身以user结尾时，这一条才是“当前新user”。
+        # 工具续跑请求通常以tool结尾；其中携带的旧user已经在DB里，不能再挪到tool后面。
+        current_client_user = trailing_client_user(messages)
         user_msgs = [m for m in client_new_msgs if m.get("role") == "user"]
-        if len(user_msgs) > 1:
-            last_user = user_msgs[-1]
+        if user_msgs:
             client_new_msgs = [m for m in client_new_msgs if m.get("role") != "user"]
-            client_new_msgs.append(last_user)
-            print(f"🔧 去重: 过滤{len(user_msgs)-1}条冗余user，保留最后1条")
+            if current_client_user is not None:
+                client_new_msgs.append(current_client_user)
+                removed_users = max(0, len(user_msgs) - 1)
+                if removed_users:
+                    print(f"🔧 去重: 过滤{removed_users}条冗余user，保留请求尾部当前user")
+            else:
+                print(f"🔧 工具续跑: 丢弃客户端携带的{len(user_msgs)}条历史user")
         # 工具结果轮次处理：只处理请求尾部的当前工具链，并用tool_call_id验证。
         # 这同时覆盖“DB已保存assistant(tool_calls)”与“客户端结果先于后台持久化到达”的竞态。
         all_client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
@@ -4809,10 +4815,8 @@ async def chat_completions(request: Request):
                 )
 
             # 删除客户端携带的全部tool历史，只把已验证的尾部结果加回来。
-            last_msg = client_new_msgs[-1] if client_new_msgs else None
             client_new_msgs = [m for m in client_new_msgs if m.get("role") not in ("tool",)]
-            # 只保留最后一条当前user；前面的user已在上面的去重步骤清除。
-            trailing_user = last_msg if last_msg and last_msg.get("role") == "user" else None
+            trailing_user = current_client_user
             client_new_msgs = []
             if assistant_for_race:
                 client_new_msgs.append(assistant_for_race)
