@@ -1204,6 +1204,28 @@
                     </div>
                 </div>
 
+                <div class="card settings-card">
+                    <h3 class="settings-group-title">客户端 System</h3>
+                    <div class="settings-field settings-toggle-row">
+                        <div>
+                            <label>允许客户端 System 注入</label>
+                            <small class="form-hint">关闭时，Aru/Kelivo 发送的 system 不进入上游；网关自己的 System Prompt 仍正常使用。</small>
+                        </div>
+                        <label class="toggle"><input type="checkbox" id="set-CLIENT_SYSTEM_PASSTHROUGH"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div>
+                            <label>捕获最近一次客户端 System</label>
+                            <small class="form-hint">只用于诊断查看；可在关闭注入时单独开启。只保存在当前网关进程内，重启即清空。</small>
+                        </div>
+                        <label class="toggle"><input type="checkbox" id="set-CLIENT_SYSTEM_CAPTURE"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field">
+                        <button class="btn btn-secondary" type="button" onclick="loadClientSystemDiagnostic()">查看最近一次客户端 System</button>
+                        <pre id="client-system-diagnostic" style="white-space:pre-wrap;max-height:280px;overflow:auto;margin-top:10px;"></pre>
+                    </div>
+                </div>
+
                 <!-- 保存按钮 -->
                 <div style="text-align:center; padding:24px 0 40px;">
                     <button class="btn btn-primary btn-lg" onclick="saveSettings()" id="save-settings-btn" style="min-width:200px;">保存设置</button>
