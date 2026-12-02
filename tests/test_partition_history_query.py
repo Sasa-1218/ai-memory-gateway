@@ -9,8 +9,15 @@ class FakeConnection:
         self.calls = []
 
     async def fetch(self, sql, *args):
-        self.calls.append((sql, args))
+        self.calls.append(("fetch", sql, args))
         return []
+
+    async def fetchrow(self, sql, *args):
+        self.calls.append(("fetchrow", sql, args))
+        if "WHERE session_id = $1 AND id = $2" in sql:
+            from datetime import datetime, timezone
+            return {"created_at": datetime(2026, 12, 1, tzinfo=timezone.utc), "id": args[1]}
+        return None
 
 
 class AcquireContext:
@@ -37,19 +44,23 @@ class PartitionHistoryQueryTests(unittest.IsolatedAsyncioTestCase):
         conn = FakeConnection()
         with patch.object(database, "get_pool", return_value=FakePool(conn)):
             await database.get_partition_conversation_messages("s", 1234, 8)
-        sql, args = conn.calls[0]
-        self.assertIn("continuity_cutoff", sql)
-        self.assertIn("id <= $2", sql)
+        self.assertEqual(conn.calls[0][0], "fetchrow")
+        kind, sql, args = conn.calls[1]
+        self.assertEqual(kind, "fetch")
+        self.assertIn("prior_users", sql)
+        self.assertIn("(created_at, id)", sql)
         self.assertIn("OFFSET 2", sql)
-        self.assertEqual(args, ("s", 1234))
-        self.assertNotIn("WHERE session_id = $1\n                ORDER BY", sql)
+        self.assertEqual(args[0], "s")
+        self.assertEqual(args[2], 1234)
 
     async def test_legacy_query_reads_only_recent_user_rounds(self):
         conn = FakeConnection()
         with patch.object(database, "get_pool", return_value=FakePool(conn)):
             await database.get_partition_conversation_messages("s", None, 8)
-        sql, args = conn.calls[0]
+        kind, sql, args = conn.calls[0]
+        self.assertEqual(kind, "fetch")
         self.assertIn("role = 'user'", sql)
+        self.assertIn("(c.created_at, c.id)", sql)
         self.assertIn("OFFSET $2", sql)
         self.assertEqual(args, ("s", 7))
 
