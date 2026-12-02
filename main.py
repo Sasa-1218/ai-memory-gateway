@@ -60,6 +60,7 @@ from memory_inspector import (
     make_result,
     matched_terms,
 )
+from tool_chain import trailing_client_tool_chain, reconcile_active_tool_results
 
 # ============================================================
 # 配置项 —— 全部从环境变量读取，部署时在云平台面板里设置
@@ -4771,11 +4772,9 @@ async def chat_completions(request: Request):
         client_system_msgs = [m for m in messages if m.get("role") == "system"]
         # 非system消息后续按DB状态去重。
         client_new_msgs = [m for m in messages if m.get("role") != "system"]
-        # 保留客户端assistant(tool_calls)候选，当前工具结果可能在DB异步持久化完成前先到达。
-        client_assistant_tool_msgs = [
-            m for m in client_new_msgs
-            if m.get("role") == "assistant" and m.get("tool_calls")
-        ]
+        # 只把请求尾部连续的 assistant(tool_calls)->tool... 识别为“当前工具链”。
+        # 客户端每轮可能携带整段旧历史，不能因为旧assistant仍在请求中就把旧tool误当新结果。
+        trailing_client_assistant, trailing_client_tools = trailing_client_tool_chain(messages)
         # 普通assistant仍由DB恢复，避免重复。
         client_new_msgs = [m for m in client_new_msgs if m.get("role") != "assistant"]
         # 分区模式下DB已有完整历史，客户端发来的旧user是冗余的，只保留最后一条
@@ -4785,45 +4784,23 @@ async def chat_completions(request: Request):
             client_new_msgs = [m for m in client_new_msgs if m.get("role") != "user"]
             client_new_msgs.append(last_user)
             print(f"🔧 去重: 过滤{len(user_msgs)-1}条冗余user，保留最后1条")
-        # 工具结果轮次处理：基于DB状态 + 当前轮次tool_call_id精确判断
-        client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
-        if client_tools:
+        # 工具结果轮次处理：只处理请求尾部的当前工具链，并用tool_call_id验证。
+        # 这同时覆盖“DB已保存assistant(tool_calls)”与“客户端结果先于后台持久化到达”的竞态。
+        all_client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
+        if all_client_tools:
             db_last = db_msgs[-1] if db_msgs else None
-            db_expected_ids = set()
-            if db_last and db_last.get("role") == "assistant" and db_last.get("tool_calls"):
-                db_expected_ids = {
-                    tc.get("id") for tc in db_last.get("tool_calls", [])
-                    if isinstance(tc, dict) and tc.get("id")
-                }
+            accepted_tools, rejected_tools, assistant_for_race = reconcile_active_tool_results(
+                db_last,
+                trailing_client_assistant,
+                trailing_client_tools,
+            )
 
-            # 客户端可能比后台持久化先一步带回assistant(tool_calls)+tool。
-            client_call_by_id = {}
-            for ast in client_assistant_tool_msgs:
-                for tc in ast.get("tool_calls") or []:
-                    if isinstance(tc, dict) and tc.get("id"):
-                        client_call_by_id[tc["id"]] = ast
-
-            accepted_tools = []
-            stale_tools = []
-            seen_tool_ids = set()
-            matching_client_assistant = None
-            for tm in client_tools:
-                tid = tm.get("tool_call_id")
-                if not tid or tid in seen_tool_ids:
-                    stale_tools.append(tm)
-                    continue
-                if tid in db_expected_ids or tid in client_call_by_id:
-                    accepted_tools.append(tm)
-                    seen_tool_ids.add(tid)
-                    if tid in client_call_by_id:
-                        matching_client_assistant = client_call_by_id[tid]
-                else:
-                    stale_tools.append(tm)
-
-            if stale_tools:
+            historical_tool_count = max(0, len(all_client_tools) - len(trailing_client_tools))
+            rejected_total = historical_tool_count + len(rejected_tools)
+            if rejected_total:
                 print(
-                    f"🔧 去重: 丢弃{len(stale_tools)}条无当前调用来源的客户端tool "
-                    f"(id_hashes={[_short_hash_text(str(m.get('tool_call_id') or '')) for m in stale_tools]})"
+                    f"🔧 去重: 丢弃{rejected_total}条非当前客户端tool "
+                    f"(历史{historical_tool_count} + 当前无效{len(rejected_tools)})"
                 )
             if accepted_tools:
                 print(
@@ -4831,14 +4808,18 @@ async def chat_completions(request: Request):
                     f"(id_hashes={[_short_hash_text(str(m.get('tool_call_id') or '')) for m in accepted_tools]})"
                 )
 
+            # 删除客户端携带的全部tool历史，只把已验证的尾部结果加回来。
             last_msg = client_new_msgs[-1] if client_new_msgs else None
-            client_new_msgs = accepted_tools[:]
-            if matching_client_assistant and not db_expected_ids:
-                # DB尚未保存发起调用的assistant时，补回客户端提供的真实调用消息。
-                client_new_msgs.insert(0, matching_client_assistant)
+            client_new_msgs = [m for m in client_new_msgs if m.get("role") not in ("tool",)]
+            # 只保留最后一条当前user；前面的user已在上面的去重步骤清除。
+            trailing_user = last_msg if last_msg and last_msg.get("role") == "user" else None
+            client_new_msgs = []
+            if assistant_for_race:
+                client_new_msgs.append(assistant_for_race)
                 print("⚠️ tool持久化竞态: 使用客户端真实assistant(tool_calls)补齐当前调用链")
-            if last_msg and last_msg.get("role") == "user":
-                client_new_msgs.append(last_msg)
+            client_new_msgs.extend(accepted_tools)
+            if trailing_user:
+                client_new_msgs.append(trailing_user)
 
         all_msgs = client_system_msgs + db_msgs + client_new_msgs
         
