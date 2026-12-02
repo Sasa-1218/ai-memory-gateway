@@ -1,6 +1,6 @@
 import unittest
 
-from tool_chain import trailing_client_tool_chain, reconcile_active_tool_results
+from tool_chain import trailing_client_tool_chain, trailing_client_user, reconcile_active_tool_results
 
 
 def assistant(call_id="call_1"):
@@ -31,6 +31,23 @@ class ToolChainTests(unittest.TestCase):
         ast, tools = trailing_client_tool_chain(messages)
         self.assertIs(ast, current_ast)
         self.assertEqual([m["tool_call_id"] for m in tools], ["new"])
+
+    def test_only_tail_user_is_current_user(self):
+        current = {"role": "user", "content": "current"}
+        messages = [
+            {"role": "user", "content": "old"},
+            {"role": "assistant", "content": "old answer"},
+            current,
+        ]
+        self.assertIs(trailing_client_user(messages), current)
+
+    def test_tool_tail_has_no_current_user_even_if_history_contains_users(self):
+        messages = [
+            {"role": "user", "content": "question"},
+            assistant("call"),
+            tool("call"),
+        ]
+        self.assertIsNone(trailing_client_user(messages))
 
     def test_user_tail_means_no_active_tool_continuation(self):
         messages = [assistant("old"), tool("old"), {"role": "user", "content": "next"}]
