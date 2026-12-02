@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/multimodal-images
+      - fix/aru-context-toolchain
   pull_request:
     branches:
       - main
