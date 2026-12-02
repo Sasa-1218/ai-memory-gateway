@@ -5,6 +5,7 @@ confirmation snapshots the exact old summary/cursor and writes one ID watermark.
 """
 import hashlib
 import json
+import datetime as dt
 
 from fastapi import HTTPException
 from database import get_pool, db_row_to_message
@@ -79,13 +80,35 @@ def _find_start(rounds, first_id):
     return selected_index
 
 
-async def preview(session_id, before_id=None, limit=80):
+async def preview(session_id, before_id=None, limit=80, day=None, query=None, page=1):
     if not session_id:
         raise HTTPException(400, "session_id_required")
     if type(limit) is not int or not (1 <= limit <= 200):
         raise HTTPException(400, "limit_out_of_range")
     if before_id is not None and (type(before_id) is not int or before_id <= 0):
         raise HTTPException(400, "before_id_invalid")
+    if type(page) is not int or not 1 <= page <= 100000:
+        raise HTTPException(400, "invalid_page")
+    local_day = None
+    if day:
+        try:
+            local_day = dt.date.fromisoformat(day)
+        except (ValueError, TypeError):
+            raise HTTPException(400, "invalid_date_use_yyyy_mm_dd")
+    query = (query or "").strip()
+    if len(query) > 200:
+        raise HTTPException(400, "search_query_too_long")
+    local_tz = dt.timezone(dt.timedelta(hours=8))
+
+    def message_text(row):
+        content = db_row_to_message(dict(row)).get("content")
+        if isinstance(content, list):
+            content = " ".join(
+                b.get("text", "") for b in content
+                if isinstance(b, dict) and b.get("type") == "text"
+            )
+        return str(content or "")
+
     pool = await get_pool()
     async with pool.acquire() as conn:
         state = await conn.fetchrow(
@@ -100,20 +123,44 @@ async def preview(session_id, before_id=None, limit=80):
         )
     users = [r for r in rows if r["role"] == "user" and
              (before_id is None or r["id"] < before_id)]
-    chosen = users[-limit:]
+    if local_day is not None:
+        users = [r for r in users if r["created_at"].astimezone(local_tz).date() == local_day]
+    if query:
+        id_query = query.lstrip("#")
+        if id_query.isascii() and id_query.isdecimal():
+            users = [r for r in users if int(r["id"]) == int(id_query)]
+        else:
+            users = [r for r in users if query.casefold() in message_text(r).casefold()]
+    total_pages = max(1, (len(users) + limit - 1) // limit)
+    page = min(page, total_pages)
+    chosen = list(reversed(users))[(page - 1) * limit:page * limit]
+    row_positions = {int(r["id"]): n for n, r in enumerate(rows)}
     candidates = []
-    for row in reversed(chosen):
-        m = db_row_to_message(dict(row))
-        content = m.get("content")
-        if isinstance(content, list):
-            content = " ".join(
-                b.get("text", "") for b in content
-                if isinstance(b, dict) and b.get("type") == "text"
-            )
+    for row in chosen:
+        content = message_text(row)
+        pos = row_positions[int(row["id"])]
+        context = []
+        neighbors = list(rows[max(0, pos - 2):pos])
+        for following in rows[pos + 1:pos + 7]:
+            if following["role"] == "user":
+                break
+            neighbors.append(following)
+        for other in neighbors:
+            if other["role"] not in ("user", "assistant"):
+                continue
+            text = message_text(other)
+            context.append({
+                "id": int(other["id"]), "role": other["role"],
+                "text": text[:1500], "truncated": len(text) > 1500,
+            })
         candidates.append({
             "id": int(row["id"]),
             "created_at": str(row["created_at"]),
-            "preview": str(content or "")[:180],
+            "created_at_local": row["created_at"].astimezone(local_tz).isoformat(),
+            "preview": content[:180],
+            "text": content[:6000],
+            "truncated": len(content) > 6000,
+            "context": context,
         })
     return {
         "session_id": session_id,
@@ -122,19 +169,24 @@ async def preview(session_id, before_id=None, limit=80):
         "stored_cursor": int(state["a_start_round"] or 0),
         "total_persisted_users": sum(r["role"] == "user" for r in rows),
         "state_token": _token(session_id, state, rows),
+        "preview_max_id": max((int(r["id"]) for r in rows), default=0),
+        "last_summary_tail": str(_parts(state["summary"])[-1])[-1800:],
+        "page": page, "total_pages": total_pages, "matched_users": len(users),
         "candidates": candidates,
         "next_before_id": candidates[-1]["id"] if len(candidates) == limit else None,
         "instruction": "Choose the FIRST user message NOT included in the existing summary; never choose an already-summarized message.",
     }
 
 
-async def confirm(session_id, first_unsummarized_user_id, state_token, confirmation):
+async def confirm(session_id, first_unsummarized_user_id, state_token, confirmation, preview_max_id=None):
     if confirmation != CONFIRM_BOUNDARY:
         raise HTTPException(400, "boundary_confirmation_required")
     if not session_id or type(first_unsummarized_user_id) is not int or first_unsummarized_user_id <= 0:
         raise HTTPException(400, "invalid_selected_user_id")
     if not isinstance(state_token, str) or len(state_token) != 64:
         raise HTTPException(400, "invalid_state_token")
+    if preview_max_id is not None and (type(preview_max_id) is not int or preview_max_id < first_unsummarized_user_id):
+        raise HTTPException(400, "invalid_preview_watermark")
     pool = await get_pool()
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -148,9 +200,17 @@ async def confirm(session_id, first_unsummarized_user_id, state_token, confirmat
                 raise HTTPException(409, "summary_already_has_checkpoint")
             rows = await conn.fetch(
                 "SELECT id,role,content,metadata,created_at FROM conversations "
-                "WHERE session_id=$1 ORDER BY created_at ASC,id ASC", session_id,
+                "WHERE session_id=$1 ORDER BY created_at ASC,id ASC FOR SHARE", session_id,
             )
-            if _token(session_id, state, rows) != state_token:
+            # New clients send the highest row ID present at preview. Permit only
+            # genuine chronological appends; mutations/deletions/late inserts in
+            # the previewed history still invalidate the confirmation.
+            preview_rows = rows
+            if preview_max_id is not None:
+                preview_rows = [r for r in rows if int(r["id"]) <= preview_max_id]
+                if any(int(r["id"]) > preview_max_id for r in rows[:len(preview_rows)]):
+                    raise HTTPException(409, "history_or_summary_changed_refresh_preview")
+            if _token(session_id, state, preview_rows) != state_token:
                 raise HTTPException(409, "history_or_summary_changed_refresh_preview")
             rounds = _rounds(rows)
             cursor = _find_start(rounds, first_unsummarized_user_id)

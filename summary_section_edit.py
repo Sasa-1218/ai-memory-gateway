@@ -82,6 +82,8 @@ async def read(session_id):
     return {
         "session_id": session_id, "part_count": len(parts),
         "a_start_round": cursor, "state_token": _digest(parts, cursor),
+        "summary": "\n\n".join(parts),
+        "whole_state_token": _digest([parts, state.get("summary_checkpoint_user_id"), str(state.get("updated_at"))], cursor),
         "sections": [
             {
                 "part_index": section["part_index"],
