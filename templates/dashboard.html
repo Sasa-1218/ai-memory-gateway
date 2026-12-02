@@ -771,11 +771,20 @@
                     <h4 style="margin-bottom:8px;">旧摘要截止位置校准（仅在删聊天后摘要停止时使用）</h4>
                     <p class="section-desc">原有摘要已经完整时，找到摘要结束后第一条尚未摘要的用户消息，建立准确的消息ID边界。查看候选消息只读；确认时自动保存旧状态快照，不重写旧摘要，也不删除聊天。</p>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;">
-                        <button type="button" class="btn btn-sm" id="legacy-boundary-read">读取候选消息</button>
+                        <label style="display:flex;align-items:center;gap:6px;">北京时间 <input type="date" class="input" id="legacy-boundary-day" aria-label="聊天日期"></label>
+                        <input type="search" class="input" id="legacy-boundary-query" placeholder="关键词或消息 ID，例如 #7325" maxlength="200" style="min-width:0;flex:1;">
+                        <button type="button" class="btn btn-sm" id="legacy-boundary-read">定位 / 刷新</button>
                         <button type="button" class="btn btn-primary btn-sm" id="legacy-boundary-confirm" hidden>确认选定截止位置并恢复轮转</button>
                     </div>
                     <p id="legacy-boundary-note" role="status" style="margin:8px 0;color:var(--text-muted);">尚未读取，未对数据进行修改。</p>
-                    <div id="legacy-boundary-candidates" style="max-height:360px;overflow-y:auto;"></div>
+                    <details style="margin:8px 0;"><summary>核对现有摘要末尾</summary><pre id="legacy-boundary-summary-tail" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;"></pre></details>
+                    <div id="legacy-boundary-candidates" style="display:grid;gap:8px;"></div>
+                    <div id="legacy-boundary-pagination" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:12px;">
+                        <button type="button" id="legacy-boundary-prev" class="btn btn-sm" disabled>上一页</button>
+                        <label>第 <input type="number" id="legacy-boundary-page" class="input" min="1" value="1" style="width:65px;"> 页 <span id="legacy-boundary-page-count"></span></label>
+                        <button type="button" id="legacy-boundary-jump" class="btn btn-sm">跳转</button>
+                        <button type="button" id="legacy-boundary-next" class="btn btn-sm" disabled>下一页</button>
+                    </div>
                 </div>
                 <div class="card">
                     <h4 style="margin-bottom: 12px;">新建对话线</h4>
@@ -871,9 +880,23 @@
                 </div>
 
                 <div id="summaryModal" class="modal" style="display:none;">
-                    <div class="modal-content" style="max-width:760px; max-height:90vh; overflow-y:auto;">
-                        <h3>编辑摘要 — <span id="summary-modal-sid"></span></h3>
-                        <div style="padding:12px; border:1px solid var(--border-color); border-radius:8px;">
+                    <div class="modal-content" style="max-width:760px; max-height:90vh; overflow:hidden;display:flex;flex-direction:column;">
+                        <div style="flex-shrink:0;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                            <h3 style="margin:0;">摘要 — <span id="summary-modal-sid"></span></h3>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="closeSummaryModal()" aria-label="关闭摘要" style="font-size:20px;line-height:1;">×</button>
+                        </div>
+                        <nav aria-label="摘要查看与编辑" style="display:flex;flex-shrink:0;flex-wrap:wrap;gap:6px;margin:12px 0;">
+                            <button type="button" class="btn btn-sm btn-primary" data-summary-pane="read" onclick="setSummaryPane('read')">全文阅读</button>
+                            <button type="button" class="btn btn-sm" data-summary-pane="edit" onclick="setSummaryPane('edit')">全文编辑</button>
+                            <button type="button" class="btn btn-sm" data-summary-pane="section" onclick="setSummaryPane('section')">单节编辑</button>
+                            <button type="button" class="btn btn-sm" data-summary-pane="range" onclick="setSummaryPane('range')">日期范围</button>
+                        </nav>
+                        <div id="summary-modal-body" style="overflow-y:auto;overscroll-behavior:contain;min-height:0;flex:1;">
+                        <div id="summary-pane-read">
+                            <p id="summary-full-status" role="status" class="section-desc"></p>
+                            <pre id="summary-full-preview" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;line-height:1.75;margin:0;"></pre>
+                        </div>
+                        <div id="summary-pane-section" hidden style="padding:12px; border:1px solid var(--border-color); border-radius:8px;">
                             <h4 style="margin:0 0 6px;">按日期小节安全替换（推荐）</h4>
                             <p class="section-desc" style="margin:0 0 12px;">可修改同一天的标题；也可选择合并紧接的下一节（须同一天、同一摘要段）。保存前自动创建完整快照并保留摘要游标。</p>
                             <div class="form-group">
@@ -900,7 +923,7 @@
                                 <button id="summarySectionSaveBtn" class="btn btn-primary" onclick="saveSummarySection()">备份并替换这一节</button>
                             </div>
                         </div>
-                        <div style="margin-top:14px;padding:12px;border:1px solid var(--border-color);border-radius:8px;">
+                        <div id="summary-pane-range" hidden style="padding:12px;border:1px solid var(--border-color);border-radius:8px;">
                             <h4 style="margin:0 0 6px;">按日期范围批量替换</h4>
                             <p class="section-desc" style="margin:0 0 12px;">选择开始和结束日期小节（包含两端），可跨数据库摘要段。粘贴完整替换稿，范围外文字保持不变；保存前自动完整备份。支持合并同一天多个标题。</p>
                             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:12px;">
@@ -923,9 +946,8 @@
                                 <button class="btn btn-primary" id="summaryRangeSaveBtn" onclick="saveSummaryDateRange()" disabled>自动备份并替换所选日期范围</button>
                             </div>
                         </div>
-                        <details style="margin-top:14px;">
-                            <summary style="cursor:pointer;font-size:13px;color:var(--text-muted);">旧版整份摘要编辑（会合并原有分段，请谨慎使用）</summary>
-                            <p class="section-desc" style="margin-top:10px;">下面会把所有摘要段拼成一段保存，不会自动备份。推荐用上方的单节替换。</p>
+                        <div id="summary-pane-edit" hidden>
+                            <p class="section-desc">全文覆盖前自动备份，并校验打开时的摘要版本。全文保存仍会合并原有数据库分段，但保留你输入的日期标题。</p>
                             <div class="form-group">
                                 <textarea id="summary-editor" class="textarea" rows="12" style="font-size:14px;line-height:1.6;"></textarea>
                             </div>
@@ -936,9 +958,8 @@
                                     <button class="btn btn-primary" id="summaryWholeSaveBtn" onclick="saveSummary()">整份覆盖保存</button>
                                 </div>
                             </div>
-                        </details>
-                        <div style="display:flex;justify-content:flex-end;margin-top:14px;">
-                            <button class="btn btn-secondary" onclick="closeSummaryModal()">关闭</button>
+                            <p id="summary-whole-status" role="status" class="section-desc"></p>
+                        </div>
                         </div>
                     </div>
                 </div>
@@ -1245,8 +1266,8 @@
         </main>
     </div>
 
-    <script src="/static/js/dashboard.js?v=3.32-experience-filter"></script>
-    <script src="/static/js/legacy-boundary.js?v=1"></script>
+    <script src="/static/js/dashboard.js?v=3.33-summary-read"></script>
+    <script src="/static/js/legacy-boundary.js?v=2"></script>
     <script src="/static/js/memory-bulk-restore.js?v=1"></script>
 </body>
 </html>

@@ -2945,6 +2945,9 @@ function formatConvTime(isoStr) {
 let _threadData = { threads: [], active_session_id: '' };
 let _summaryEditSid = '';
 let _summaryOriginalText = '';
+let _summaryWholeToken = null;
+let _summaryWholeSaving = false;
+let _summaryPane = 'read';
 let _summarySectionState = null;
 let _summarySelectedSection = null;
 let _summarySelectedKey = '';
@@ -3135,40 +3138,65 @@ async function deleteThread(sessionId, messageCount) {
     }
 }
 
+function wholeSummaryIsDirty() {
+    return !!_summaryWholeToken && document.getElementById('summary-editor').value !== _summaryOriginalText;
+}
+
+function setSummaryPane(pane, force = false) {
+    if (!['read','edit','section','range'].includes(pane)) return;
+    if (!force && (_summaryWholeSaving || _summarySectionSaving || _summaryRangeSaving)) return;
+    // Reading does not discard drafts. Switch between different editing modes
+    // only after confirmation so that an older draft cannot overwrite a newer edit.
+    if (!force && pane !== _summaryPane && pane !== 'read' &&
+        (wholeSummaryIsDirty() && pane !== 'edit' ||
+         summarySectionIsDirty() && pane !== 'section' ||
+         summaryRangeIsDirty() && pane !== 'range')) {
+        if (!confirm('其他编辑区域有未保存的修改。放弃这些修改并切换吗？')) return;
+        if (pane !== 'edit') document.getElementById('summary-editor').value = _summaryOriginalText;
+        if (pane !== 'section' && _summarySectionState) selectSummarySection(true);
+        if (pane !== 'range' && _summaryRangeSnapshot) updateSummaryRangeSelection(true);
+        updateSummaryCharCount();
+    }
+    _summaryPane = pane;
+    for (const name of ['read','edit','section','range']) {
+        document.getElementById('summary-pane-' + name).hidden = name !== pane;
+    }
+    for (const button of document.querySelectorAll('[data-summary-pane]')) {
+        const active = button.dataset.summaryPane === pane;
+        button.classList.toggle('btn-primary', active);
+        button.setAttribute('aria-pressed', String(active));
+    }
+    document.getElementById('summary-modal-body').scrollTop = 0;
+}
+
 async function openSummaryModal(sessionId) {
     _summaryEditSid = sessionId;
+    _summaryOriginalText = '';
+    _summaryWholeToken = null;
+    _summarySectionState = null;
+    _summarySelectedSection = null;
+    _summarySelectedKey = '';
+    _summaryRangeOriginal = '';
+    _summaryRangeSnapshot = null;
     document.getElementById('summary-modal-sid').textContent = sessionId;
-    
-    // 获取完整摘要
-    try {
-        const resp = await fetch('/api/partition/status');
-        const status = await resp.json();
-        
-        // 如果是活跃session就直接用status的摘要，否则单独获取
-        let summary = '';
-        if (sessionId === status.active_session_id) {
-            summary = status.summary || '';
-        } else {
-            // 找对应thread的摘要
-            const thread = _threadData.threads.find(t => t.session_id === sessionId);
-            if (thread) summary = thread.summary || '';
-        }
-        
-        document.getElementById('summary-editor').value = summary;
-        _summaryOriginalText = summary;
-        document.getElementById('summaryWholeSaveBtn').disabled = false;
-        updateSummaryCharCount();
-        document.getElementById('summaryModal').style.display = 'flex';
-        await refreshSummarySections();
-    } catch(e) {
-        alert('获取摘要失败: ' + e.message);
-    }
+    document.getElementById('summary-editor').value = '';
+    document.getElementById('summary-full-preview').textContent = '';
+    document.getElementById('summary-full-status').textContent = '正在读取完整摘要…';
+    document.getElementById('summary-whole-status').textContent = '';
+    document.getElementById('summaryWholeSaveBtn').disabled = true;
+    document.getElementById('summaryModal').style.display = 'flex';
+    setSummaryPane('read', true);
+    await refreshSummarySections();
 }
 
 function closeSummaryModal() {
+    if (_summaryWholeSaving || _summarySectionSaving || _summaryRangeSaving) return;
+    if ((wholeSummaryIsDirty() || summarySectionIsDirty() || summaryRangeIsDirty()) &&
+        !confirm('还有未保存的摘要修改，确定关闭并放弃草稿吗？')) return;
     document.getElementById('summaryModal').style.display = 'none';
     _summaryEditSid = '';
     _summaryOriginalText = '';
+    _summaryWholeToken = null;
     _summarySectionState = null;
     _summarySelectedSection = null;
     _summarySelectedKey = '';
@@ -3193,11 +3221,12 @@ function summarySectionIsDirty() {
 
 async function refreshSummarySections() {
     if (!_summaryEditSid) return;
-    if (_summarySectionState && (summarySectionIsDirty() || summaryRangeIsDirty()) &&
+    if (_summarySectionState && (wholeSummaryIsDirty() || summarySectionIsDirty() || summaryRangeIsDirty()) &&
         !confirm('当前编辑内容有尚未保存的修改。确定放弃这些修改并重新加载吗？')) return;
     const msg = document.getElementById('summarySectionMessage');
     const btn = document.getElementById('summarySectionSaveBtn');
     msg.textContent = '正在读取日期小节…';
+    const loadingSid = _summaryEditSid;
     btn.disabled = true;
     try {
         const resp = await fetch(
@@ -3205,7 +3234,16 @@ async function refreshSummarySections() {
             {cache:'no-store'});
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || 'HTTP ' + resp.status);
+        if (_summaryEditSid !== loadingSid) return;
+        if (typeof data.summary !== 'string' || typeof data.whole_state_token !== 'string') throw new Error('摘要接口版本不一致，请刷新页面');
         _summarySectionState = data;
+        _summaryWholeToken = data.whole_state_token;
+        _summaryOriginalText = data.summary;
+        document.getElementById('summary-editor').value = data.summary;
+        document.getElementById('summary-full-preview').textContent = data.summary || '当前没有摘要。';
+        document.getElementById('summary-full-status').textContent = '完整摘要 · ' + data.summary.length + ' 字';
+        document.getElementById('summaryWholeSaveBtn').disabled = false;
+        updateSummaryCharCount();
         const sel = document.getElementById('summarySectionSelect');
         const priorKey = _summarySelectedKey;
         sel.replaceChildren();
@@ -3234,8 +3272,12 @@ async function refreshSummarySections() {
             (suspect.length ? '\n警告：当前节发现疑似被拼接的日期标题：' +
                 suspect.join('、') + '。已禁止保存本节，请核对快照。' : '');
     } catch (err) {
+        if (_summaryEditSid !== loadingSid) return;
         _summarySectionState = null;
         _summarySelectedSection = null;
+        _summaryWholeToken = null;
+        document.getElementById('summaryWholeSaveBtn').disabled = true;
+        document.getElementById('summary-full-status').textContent = '读取失败：' + err.message;
         document.getElementById('summarySectionEditor').value = '';
         msg.textContent = '加载失败：' + err.message;
     } finally {
@@ -3356,9 +3398,7 @@ async function saveSummarySection() {
             data.previous_summary_length + ' → ' + data.summary_length +
             '（' + (totalDelta >= 0 ? '+' : '') + totalDelta +
             '）。修改前快照 #' + data.snapshot_id + '。';
-        // The legacy full-summary textarea was opened before this atomic edit.
-        // Disable its write button until the modal is reopened with fresh data.
-        document.getElementById('summaryWholeSaveBtn').disabled = true;
+        // refreshSummarySections has already replaced the full-text editor and its token.
         await loadThreads();
     } catch (err) {
         message.textContent = '未确认保存：' + err.message +
@@ -3544,54 +3584,58 @@ document.addEventListener('DOMContentLoaded', () => {
     if (editor) editor.addEventListener('input', updateSummaryCharCount);
 });
 
-async function saveSummary() {
+async function submitWholeSummary(clear = false) {
+    if (!_summaryEditSid || !_summaryWholeToken || _summaryWholeSaving ||
+        _summarySectionSaving || _summaryRangeSaving) return;
     const summary = document.getElementById('summary-editor').value;
-    if (summary === _summaryOriginalText) {
-        closeSummaryModal();
+    if (!clear && summary === _summaryOriginalText) { setSummaryPane('read', true); return; }
+    if (!clear && !summary.trim()) {
+        alert('如需清空摘要，请使用清空按钮。');
         return;
     }
-    if (!confirm('确定覆盖保存当前摘要吗？\n\n这会替换该 session 当前摘要内容，不是追加。')) return;
-    
+    if (clear && !confirm('确定清空当前摘要？会自动备份原文并重置摘要检查点；之后可能重新整理历史，产生额外模型费用。')) return;
+    if (!clear && !confirm('确定覆盖整份摘要？会自动备份旧版本，并检查是否有新增摘要。')) return;
+    const status = document.getElementById('summary-whole-status');
+    const saveButton = document.getElementById('summaryWholeSaveBtn');
+    _summaryWholeSaving = true;
+    saveButton.disabled = true;
+    status.textContent = '正在校验并保存…';
     try {
+        const body = {session_id: _summaryEditSid, whole_state_token: _summaryWholeToken};
+        if (!clear) body.summary = summary;
         const resp = await fetch('/api/partition/summary', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: _summaryEditSid, summary: summary })
+            method: clear ? 'DELETE' : 'PUT',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify(body)
         });
         const data = await resp.json();
-        if (data.error) {
-            alert('保存失败: ' + data.error);
+        if (!resp.ok || data.error || data.status !== 'ok') {
+            throw new Error(data.error || data.detail || 'HTTP ' + resp.status);
+        }
+        _summarySectionState = null;
+        _summaryOriginalText = clear ? '' : summary;
+        document.getElementById('summary-editor').value = _summaryOriginalText;
+        await refreshSummarySections();
+        if (!_summaryWholeToken) {
+            status.textContent = '服务器已确认保存，但重新读取失败。请勿重复提交；先关闭重开核对，并查看历史摘要中的自动快照。';
             return;
         }
-        
-        closeSummaryModal();
-        loadThreads();
-    } catch(e) {
-        alert('请求失败: ' + e.message);
+        setSummaryPane('read', true);
+        document.getElementById('summary-full-status').textContent =
+            (clear ? '已清空。' : '已保存。') +
+            (data.previous_state_backed_up ? ' 修改前版本已自动保存到历史摘要。' : '') +
+            ' 当前 ' + _summaryOriginalText.length + ' 字。';
+        await loadThreads();
+    } catch (e) {
+        status.textContent = '尚未确认保存：' + e.message + '。草稿仍保留。若版本已变化，请先复制草稿，再关闭重开核对。';
+    } finally {
+        _summaryWholeSaving = false;
+        saveButton.disabled = !_summaryWholeToken;
     }
 }
 
-async function clearSummary() {
-    if (!confirm(`确定清空「${_summaryEditSid}」的摘要吗？此操作不可撤销。`)) return;
-    
-    try {
-        const resp = await fetch('/api/partition/summary', {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: _summaryEditSid })
-        });
-        const data = await resp.json();
-        if (data.error) {
-            alert('清空失败: ' + data.error);
-            return;
-        }
-        
-        closeSummaryModal();
-        loadThreads();
-    } catch(e) {
-        alert('请求失败: ' + e.message);
-    }
-}
+async function saveSummary() { await submitWholeSummary(false); }
+async function clearSummary() { await submitWholeSummary(true); }
 
 // ============================================
 // 记忆向量补算
