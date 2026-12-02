@@ -2996,47 +2996,52 @@ async def get_partition_conversation_messages(
     checkpoint_user_id: int | None,
     recent_user_rounds: int,
 ):
-    """Read only the raw history needed by the partition builder.
+    """Read only raw history needed by the partition builder.
 
-    With a verified summary checkpoint, rows at/before the summarized user
-    message are provenance and do not need to cross the DB boundary on every
-    chat request.  The assistant/tool tail immediately after that user remains
-    visible because its id is greater than the checkpoint.
-
-    Legacy summaries without a verified checkpoint are read-only.  For those,
-    load only the newest N logical user rounds so the model keeps recent raw
-    context while summary repair establishes a trustworthy anchor.
+    Conversation order is (created_at, id), so a checkpoint ID is first
+    resolved to that tuple before selecting continuity/future rows. This is
+    safe for imported history whose database IDs may not reflect original time.
     """
     rounds = max(1, int(recent_user_rounds))
     pool = await get_pool()
     async with pool.acquire() as conn:
         if checkpoint_user_id is not None:
-            # Keep at most three completed user rounds immediately before the
-            # checkpoint for conversational continuity. Everything older is
-            # already represented by the summary and stays in DB as provenance.
-            rows = await conn.fetch("""
-                WITH continuity_cutoff AS (
-                    SELECT id
-                    FROM conversations
-                    WHERE session_id = $1
-                      AND role = 'user'
-                      AND id <= $2
-                    ORDER BY created_at DESC, id DESC
-                    OFFSET 2
-                    LIMIT 1
-                )
-                SELECT c.id, c.role, c.content, c.metadata, c.created_at
-                FROM conversations c
-                LEFT JOIN continuity_cutoff ON TRUE
-                WHERE c.session_id = $1
-                  AND c.id >= COALESCE(continuity_cutoff.id, 0)
-                ORDER BY c.created_at ASC, c.id ASC
+            checkpoint = await conn.fetchrow("""
+                SELECT created_at, id
+                FROM conversations
+                WHERE session_id = $1 AND id = $2
             """, session_id, int(checkpoint_user_id))
-            return [dict(r) for r in rows]
+            if checkpoint:
+                rows = await conn.fetch("""
+                    WITH prior_users AS (
+                        SELECT created_at, id
+                        FROM conversations
+                        WHERE session_id = $1
+                          AND role = 'user'
+                          AND (created_at, id) <= ($2, $3)
+                        ORDER BY created_at DESC, id DESC
+                        OFFSET 2
+                        LIMIT 1
+                    )
+                    SELECT c.id, c.role, c.content, c.metadata, c.created_at
+                    FROM conversations c
+                    LEFT JOIN prior_users p ON TRUE
+                    WHERE c.session_id = $1
+                      AND (
+                            p.id IS NULL
+                            OR (c.created_at, c.id) >= (p.created_at, p.id)
+                          )
+                    ORDER BY c.created_at ASC, c.id ASC
+                """, session_id, checkpoint["created_at"], checkpoint["id"])
+                return [dict(r) for r in rows]
+
+            # A deleted checkpoint row is still a valid provenance marker for
+            # summary CAS, but cannot establish a safe time tuple. Fall back to
+            # bounded recent rounds rather than reading the full session.
 
         rows = await conn.fetch("""
             WITH cutoff AS (
-                SELECT id
+                SELECT created_at, id
                 FROM conversations
                 WHERE session_id = $1
                   AND role = 'user'
@@ -3050,7 +3055,7 @@ async def get_partition_conversation_messages(
             WHERE c.session_id = $1
               AND (
                     cutoff.id IS NULL
-                    OR c.id >= cutoff.id
+                    OR (c.created_at, c.id) >= (cutoff.created_at, cutoff.id)
                   )
             ORDER BY c.created_at ASC, c.id ASC
         """, session_id, rounds - 1)
