@@ -2991,6 +2991,58 @@ async def get_conversation_messages(session_id: str, limit: int | None = 100):
         return [dict(r) for r in rows]
 
 
+async def get_partition_conversation_messages(
+    session_id: str,
+    checkpoint_user_id: int | None,
+    recent_user_rounds: int,
+):
+    """Read only the raw history needed by the partition builder.
+
+    With a verified summary checkpoint, rows at/before the summarized user
+    message are provenance and do not need to cross the DB boundary on every
+    chat request.  The assistant/tool tail immediately after that user remains
+    visible because its id is greater than the checkpoint.
+
+    Legacy summaries without a verified checkpoint are read-only.  For those,
+    load only the newest N logical user rounds so the model keeps recent raw
+    context while summary repair establishes a trustworthy anchor.
+    """
+    rounds = max(1, int(recent_user_rounds))
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        if checkpoint_user_id is not None:
+            rows = await conn.fetch("""
+                SELECT id, role, content, metadata, created_at
+                FROM conversations
+                WHERE session_id = $1
+                  AND id > $2
+                ORDER BY created_at ASC, id ASC
+            """, session_id, int(checkpoint_user_id))
+            return [dict(r) for r in rows]
+
+        rows = await conn.fetch("""
+            WITH cutoff AS (
+                SELECT id
+                FROM conversations
+                WHERE session_id = $1
+                  AND role = 'user'
+                ORDER BY created_at DESC, id DESC
+                OFFSET $2 - 1
+                LIMIT 1
+            )
+            SELECT c.id, c.role, c.content, c.metadata, c.created_at
+            FROM conversations c
+            LEFT JOIN cutoff ON TRUE
+            WHERE c.session_id = $1
+              AND (
+                    cutoff.id IS NULL
+                    OR c.id >= cutoff.id
+                  )
+            ORDER BY c.created_at ASC, c.id ASC
+        """, session_id, rounds)
+        return [dict(r) for r in rows]
+
+
 # ============================================================
 # 分区缓存状态管理
 # ============================================================
