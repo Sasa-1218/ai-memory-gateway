@@ -3694,7 +3694,7 @@ const _SETTINGS_FIELDS = {
          'role_display_user', 'role_display_assistant'],
     int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM'],
     float: ['MIN_SCORE_THRESHOLD'],
-    bool: ['MEMORY_ENABLED', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
+    bool: ['MEMORY_ENABLED', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_SYSTEM_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
     text: ['systemPrompt'],
@@ -3795,6 +3795,32 @@ async function loadSettings() {
         _settingsLoaded = true;
     } catch (e) {
         showSettingsMsg('error', '加载设置失败: ' + e.message);
+    }
+}
+
+async function loadClientSystemDiagnostic() {
+    const el = document.getElementById('client-system-diagnostic');
+    if (!el) return;
+    el.textContent = '读取中…';
+    try {
+        const resp = await fetch('/api/client-system-diagnostic');
+        const data = await resp.json();
+        if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+        const last = data.last || {};
+        if (!last.captured_at) {
+            el.textContent = '还没有捕获到客户端 System。先开启“捕获最近一次客户端 System”，保存设置后，从想检查的客户端发送一条消息。';
+            return;
+        }
+        el.textContent =
+            '注入：' + (data.passthrough ? '开启' : '关闭') + '\n' +
+            '捕获：' + (data.capture_enabled ? '开启' : '关闭') + '\n' +
+            '时间：' + last.captured_at + '\n' +
+            '数量：' + (last.count ?? 0) + ' 条\n' +
+            '字符：' + (last.chars ?? 0) + '\n' +
+            'Hash：' + (last.hash || '') + '\n\n' +
+            (last.content || '[空]');
+    } catch (e) {
+        el.textContent = '读取失败：' + e.message;
     }
 }
 

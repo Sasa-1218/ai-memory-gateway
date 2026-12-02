@@ -2991,6 +2991,77 @@ async def get_conversation_messages(session_id: str, limit: int | None = 100):
         return [dict(r) for r in rows]
 
 
+async def get_partition_conversation_messages(
+    session_id: str,
+    checkpoint_user_id: int | None,
+    recent_user_rounds: int,
+):
+    """Read only raw history needed by the partition builder.
+
+    Conversation order is (created_at, id), so a checkpoint ID is first
+    resolved to that tuple before selecting continuity/future rows. This is
+    safe for imported history whose database IDs may not reflect original time.
+    """
+    rounds = max(1, int(recent_user_rounds))
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        if checkpoint_user_id is not None:
+            checkpoint = await conn.fetchrow("""
+                SELECT created_at, id
+                FROM conversations
+                WHERE session_id = $1 AND id = $2
+            """, session_id, int(checkpoint_user_id))
+            if checkpoint:
+                rows = await conn.fetch("""
+                    WITH prior_users AS (
+                        SELECT created_at, id
+                        FROM conversations
+                        WHERE session_id = $1
+                          AND role = 'user'
+                          AND (created_at, id) <= ($2, $3)
+                        ORDER BY created_at DESC, id DESC
+                        OFFSET 2
+                        LIMIT 1
+                    )
+                    SELECT c.id, c.role, c.content, c.metadata, c.created_at
+                    FROM conversations c
+                    LEFT JOIN prior_users p ON TRUE
+                    WHERE c.session_id = $1
+                      AND (
+                            p.id IS NULL
+                            OR (c.created_at, c.id) >= (p.created_at, p.id)
+                          )
+                    ORDER BY c.created_at ASC, c.id ASC
+                """, session_id, checkpoint["created_at"], checkpoint["id"])
+                return [dict(r) for r in rows]
+
+            # A deleted checkpoint row is still a valid provenance marker for
+            # summary CAS, but cannot establish a safe time tuple. Fall back to
+            # bounded recent rounds rather than reading the full session.
+
+        rows = await conn.fetch("""
+            WITH cutoff AS (
+                SELECT created_at, id
+                FROM conversations
+                WHERE session_id = $1
+                  AND role = 'user'
+                ORDER BY created_at DESC, id DESC
+                OFFSET $2
+                LIMIT 1
+            )
+            SELECT c.id, c.role, c.content, c.metadata, c.created_at
+            FROM conversations c
+            LEFT JOIN cutoff ON TRUE
+            WHERE c.session_id = $1
+              AND (
+                    cutoff.id IS NULL
+                    OR (c.created_at, c.id) >= (cutoff.created_at, cutoff.id)
+                  )
+            ORDER BY c.created_at ASC, c.id ASC
+        """, session_id, rounds - 1)
+        return [dict(r) for r in rows]
+
+
 # ============================================================
 # 分区缓存状态管理
 # ============================================================
