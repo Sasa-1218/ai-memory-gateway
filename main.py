@@ -7188,10 +7188,11 @@ async def delete_message(message_id: int):
 @app.get("/api/partition/boundary/candidates")
 async def api_partition_boundary_candidates(
     session_id: str, before_id: int | None = None, limit: int = 80,
+    day: str | None = None, query: str | None = None, page: int = 1,
 ):
     """Read-only candidate user messages for a manually confirmed old cutoff."""
     from summary_boundary_realign import preview
-    return await preview(session_id.strip(), before_id, limit)
+    return await preview(session_id.strip(), before_id, limit, day, query, page)
 
 
 @app.post("/api/partition/boundary/confirm")
@@ -7204,6 +7205,7 @@ async def api_partition_boundary_confirm(request: Request):
         body.get("first_unsummarized_user_id"),
         body.get("state_token"),
         body.get("confirmation"),
+        body.get("preview_max_id"),
     )
 
 
@@ -7282,22 +7284,29 @@ async def api_update_summary(request: Request):
     try:
         body = await request.json()
         sid = body.get("session_id", "")
-        summary = body.get("summary", "")
+        summary = body.get("summary")
         if not sid:
             return {"error": "session_id 不能为空"}
+        if not (isinstance(summary, str) or
+                isinstance(summary, list) and all(isinstance(p, str) for p in summary)):
+            return {"error": "invalid_summary"}
         state = await get_session_cache_state(sid)
+        from summary_section_edit import _digest
+        actual_token = _digest([state["summary_parts"], state.get("summary_checkpoint_user_id"),
+                                str(state.get("updated_at"))], state["a_start_round"])
+        if body.get("whole_state_token") != actual_token:
+            return {"error": "summary_changed_since_open_refresh_editor"}
         summary_parts = [summary] if isinstance(summary, str) and summary else summary if isinstance(summary, list) else []
-        # 摘要清空时 a_start_round 也归零，否则历史会被跳过
-        a_start = state.get('a_start_round', 0) if summary_parts else 0
         from database import replace_manual_summary_if_unchanged
         committed = await replace_manual_summary_if_unchanged(
-            sid, state.get('summary_parts', []), state.get('a_start_round', 0),
-            state.get('summary_checkpoint_user_id'), summary_parts,
+            sid, state["summary_parts"], state["a_start_round"],
+            state.get("summary_checkpoint_user_id"), summary_parts,
         )
         if not committed:
             return {"error": "summary_changed_since_open_refresh_editor"}
-        total_len = sum(len(p) for p in summary_parts)
-        return {"status": "ok", "summary_parts": len(summary_parts), "summary_length": total_len}
+        return {"status": "ok", "summary_parts": len(summary_parts),
+                "summary_length": sum(len(p) for p in summary_parts),
+                "previous_state_backed_up": bool(state["summary_parts"])}
     except Exception as e:
         return {"error": str(e)}
 
@@ -7309,9 +7318,20 @@ async def api_clear_summary(request: Request):
         sid = body.get("session_id", "")
         if not sid:
             return {"error": "session_id 不能为空"}
-        # 摘要和 a_start_round 一起归零
-        await save_session_cache_state(sid, [], 0)
-        return {"status": "ok"}
+        state = await get_session_cache_state(sid)
+        from summary_section_edit import _digest
+        actual_token = _digest([state["summary_parts"], state.get("summary_checkpoint_user_id"),
+                                str(state.get("updated_at"))], state["a_start_round"])
+        if body.get("whole_state_token") != actual_token:
+            return {"error": "summary_changed_since_open_refresh_editor"}
+        from database import replace_manual_summary_if_unchanged
+        committed = await replace_manual_summary_if_unchanged(
+            sid, state["summary_parts"], state["a_start_round"],
+            state.get("summary_checkpoint_user_id"), [],
+        )
+        if not committed:
+            return {"error": "summary_changed_since_open_refresh_editor"}
+        return {"status": "ok", "previous_state_backed_up": bool(state["summary_parts"])}
     except Exception as e:
         return {"error": str(e)}
 
