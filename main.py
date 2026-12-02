@@ -42,7 +42,7 @@ except Exception:
     jwt = None
     RSAAlgorithm = None
 
-from database import init_tables, close_pool, save_message, search_memories, save_memory, get_all_memories_count, get_recent_memories, get_recent_memories_detail, get_all_memories, get_pool, get_all_memories_detail, update_memory, delete_memory, delete_memories_batch, get_gateway_config, set_gateway_config, get_all_gateway_config, get_conversation_messages, get_recent_conversation_messages, get_last_conversation_message_time, get_push_metadata_since, get_session_cache_state, save_session_cache_state, delete_session_cache_state, save_token_usage, ensure_token_usage_table, get_conversations_paginated, delete_conversation, batch_delete_conversations, merge_sessions_to_target, list_all_session_cache_states, export_all_conversations, import_conversations, get_last_user_content, update_last_assistant_message, db_row_to_message, backfill_memory_embeddings, get_pending_memory_embedding_count, search_conversations, update_message_content, rename_session_id, get_fragments_by_date, get_fragments_by_date_range, create_event_memory, deactivate_memories, promote_to_core, merge_memories, check_duplicate_memory, update_memory_with_layer, get_layer_statistics, cleanup_old_fragments, revert_merge, save_shadow_push_decision, save_shadow_mind_state, get_shadow_mind_state, get_recent_drive_events, settle_shadow_mind_rules, get_shadow_mind_a2_events, get_shadow_mind_history, get_latest_normal_turn_message_ids, get_shadow_mind_event_source_messages, save_io_context_events, get_recent_io_context_events, list_experience_cards, get_experience_card, get_experience_card_source_messages, update_experience_card, get_experience_source_messages, begin_experience_generation_job, fail_experience_generation_job, complete_experience_generation_job, approve_experience_replacement, get_experience_generation_job, claim_experience_auto_batch, finish_experience_auto_batch, get_memories_by_ids_readonly, record_summary_attempt, record_summary_failure, mark_summary_alert_delivered, record_summary_success, get_summary_health_status, record_operational_health_failure, record_operational_health_success, mark_operational_health_alert_delivered, list_operational_health_status, get_latest_io_received_at, save_historical_summary, list_historical_summaries, delete_historical_summary
+from database import init_tables, close_pool, save_message, search_memories, save_memory, get_all_memories_count, get_recent_memories, get_recent_memories_detail, get_all_memories, get_pool, get_all_memories_detail, update_memory, delete_memory, delete_memories_batch, get_gateway_config, set_gateway_config, get_all_gateway_config, get_conversation_messages, get_partition_conversation_messages, get_recent_conversation_messages, get_last_conversation_message_time, get_push_metadata_since, get_session_cache_state, save_session_cache_state, delete_session_cache_state, save_token_usage, ensure_token_usage_table, get_conversations_paginated, delete_conversation, batch_delete_conversations, merge_sessions_to_target, list_all_session_cache_states, export_all_conversations, import_conversations, get_last_user_content, update_last_assistant_message, db_row_to_message, backfill_memory_embeddings, get_pending_memory_embedding_count, search_conversations, update_message_content, rename_session_id, get_fragments_by_date, get_fragments_by_date_range, create_event_memory, deactivate_memories, promote_to_core, merge_memories, check_duplicate_memory, update_memory_with_layer, get_layer_statistics, cleanup_old_fragments, revert_merge, save_shadow_push_decision, save_shadow_mind_state, get_shadow_mind_state, get_recent_drive_events, settle_shadow_mind_rules, get_shadow_mind_a2_events, get_shadow_mind_history, get_latest_normal_turn_message_ids, get_shadow_mind_event_source_messages, save_io_context_events, get_recent_io_context_events, list_experience_cards, get_experience_card, get_experience_card_source_messages, update_experience_card, get_experience_source_messages, begin_experience_generation_job, fail_experience_generation_job, complete_experience_generation_job, approve_experience_replacement, get_experience_generation_job, claim_experience_auto_batch, finish_experience_auto_batch, get_memories_by_ids_readonly, record_summary_attempt, record_summary_failure, mark_summary_alert_delivered, record_summary_success, get_summary_health_status, record_operational_health_failure, record_operational_health_success, mark_operational_health_alert_delivered, list_operational_health_status, get_latest_io_received_at, save_historical_summary, list_historical_summaries, delete_historical_summary
 import database as _db_module  # 用于 /api/settings 热更新 database.py 全局变量
 from experience_cards import (
     REVIEW_STATUSES,
@@ -60,6 +60,7 @@ from memory_inspector import (
     make_result,
     matched_terms,
 )
+from tool_chain import trailing_client_tool_chain, trailing_client_user, reconcile_active_tool_results
 
 # ============================================================
 # 配置项 —— 全部从环境变量读取，部署时在云平台面板里设置
@@ -2041,15 +2042,10 @@ async def build_partitioned_messages(
             for previous in _compact_historical_tool_round(context_round):
                 result.append(previous)
 
-    # A区：剥离tool消息和tool_calls，只保留有文本的user/assistant（节省上下文）
+    # A区按轮处理工具历史：旧工具轮压缩，当前以tool结尾的活跃链完整保留。
     cleaned_a = []
-    for msg in a_msgs:
-        if msg.get('role') == 'tool':
-            continue
-        m = {k: v for k, v in msg.items() if k not in ('created_at', 'tool_calls', '_history_id')}
-        if m.get('role') == 'assistant' and not (m.get('content') or '').strip():
-            continue
-        cleaned_a.append(m)
+    for rnd in a_round_groups:
+        cleaned_a.extend(_compact_historical_tool_round(rnd))
     
     # A区：从末尾往前找第一条非tool消息打BP
     for j in range(len(cleaned_a) - 1, -1, -1):
@@ -4912,84 +4908,97 @@ async def chat_completions(request: Request):
             session_id = active_sid
         cache_diag["session_hash"] = _short_hash_text(session_id)
         
-        # 从DB读取历史
+        # 从DB读取历史。已有摘要时只读取checkpoint之后的正文；
+        # 旧摘要尚无可靠checkpoint时只读最近X个user轮，避免每次把整条会话拉出数据库。
         try:
-            db_history = await get_conversation_messages(session_id, limit=None)
+            partition_state = await get_session_cache_state(session_id)
+            partition_summary_exists = bool(partition_state.get("summary_parts"))
+            partition_checkpoint = partition_state.get("summary_checkpoint_user_id")
+            if partition_summary_exists:
+                db_history = await get_partition_conversation_messages(
+                    session_id,
+                    partition_checkpoint,
+                    CACHE_PARTITION_X,
+                )
+                history_read_mode = (
+                    "after_checkpoint"
+                    if partition_checkpoint is not None
+                    else "legacy_recent_rounds"
+                )
+            else:
+                db_history = await get_conversation_messages(session_id, limit=None)
+                history_read_mode = "pre_summary_full"
             db_msgs = []
             for m in (db_history or []):
                 msg = db_row_to_message(m)
-                msg['created_at'] = m.get('created_at')  # 保留时间戳供分区时间窗口判断
-                msg['_history_id'] = m.get('id')  # 内部定位摘要边界，发送上游前剥离
+                msg['created_at'] = m.get('created_at')
+                msg['_history_id'] = m.get('id')
                 db_msgs.append(msg)
+            cache_diag["history_read_mode"] = history_read_mode
+            cache_diag["db_history_rows"] = len(db_msgs)
         except Exception as e:
             print(f"[warning] 分区模式读取历史失败: {e}")
             db_msgs = []
+            cache_diag["history_read_mode"] = "error"
+            cache_diag["db_history_rows"] = 0
         
-        # 提取客户端新消息（非system），可能是user、tool、或带tool_calls的assistant
+        client_system_msgs = [m for m in messages if m.get("role") == "system"]
         client_new_msgs = [m for m in messages if m.get("role") != "system"]
-        # 分区模式下，assistant消息来自上一轮response（DB里已存），过滤掉避免重复
+        trailing_client_assistant, trailing_client_tools = trailing_client_tool_chain(messages)
         client_new_msgs = [m for m in client_new_msgs if m.get("role") != "assistant"]
-        # 分区模式下DB已有完整历史，客户端发来的旧user是冗余的，只保留最后一条
+        # 只有请求本身以user结尾时，这一条才是当前新user。
+        current_client_user = trailing_client_user(messages)
         user_msgs = [m for m in client_new_msgs if m.get("role") == "user"]
-        if len(user_msgs) > 1:
-            last_user = user_msgs[-1]
+        if user_msgs:
             client_new_msgs = [m for m in client_new_msgs if m.get("role") != "user"]
-            client_new_msgs.append(last_user)
-            print(f"🔧 去重: 过滤{len(user_msgs)-1}条冗余user，保留最后1条")
-        # 工具结果轮次处理：基于DB状态 + 当前轮次tool_call_id精确判断
-        client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
-        if client_tools:
-            # 判断DB是否处于"等待tool结果"状态（最后一条是assistant(tool_calls)）
-            db_last = db_msgs[-1] if db_msgs else None
-            db_expecting_tool = (db_last and db_last.get("role") == "assistant" and db_last.get("tool_calls"))
-            
-            if not db_expecting_tool:
-                # DB不在等待tool结果 → 客户端的所有tool都是历史残留（含手动删除后的幽灵）
-                stale_ids = [m.get('tool_call_id', '?') for m in client_tools]
-                print(f"🔧 去重: DB未在等待tool结果，丢弃{len(client_tools)}条客户端tool (ids: {stale_ids})")
-                client_new_msgs = [m for m in client_new_msgs if m.get("role") != "tool"]
+            if current_client_user is not None:
+                client_new_msgs.append(current_client_user)
+                removed_users = max(0, len(user_msgs) - 1)
+                if removed_users:
+                    print(f"🔧 去重: 过滤{removed_users}条冗余user，保留请求尾部当前user")
             else:
-                # DB在等待tool → 只保留匹配当前轮次assistant(tool_calls)的tool
-                expected_tool_ids = {tc.get("id") for tc in db_last.get("tool_calls", []) if tc.get("id")}
-                new_tools = [m for m in client_tools if m.get("tool_call_id") in expected_tool_ids]
-                stale_tools = [m for m in client_tools if m.get("tool_call_id") not in expected_tool_ids]
-                
-                if stale_tools:
-                    print(f"🔧 去重: 丢弃{len(stale_tools)}条非当前轮次tool (ids: {[m.get('tool_call_id','?') for m in stale_tools]})")
-                if new_tools:
-                    print(f"🔧 保留{len(new_tools)}条当前轮次tool (ids: {[m.get('tool_call_id','?') for m in new_tools]})")
-                
-                # 重建 client_new_msgs
-                last_msg = client_new_msgs[-1] if client_new_msgs else None
-                client_new_msgs = new_tools[:]
-                if last_msg and last_msg.get("role") == "user":
-                    client_new_msgs.append(last_msg)
-                
-                if new_tools:
-                    # Race condition 防护：DB的assistant(tool_calls)已确认存在（db_expecting_tool=True），
-                    # 但仍需检查是否被其他并发请求意外清除
-                    new_tool_ids = {m.get("tool_call_id") for m in new_tools if m.get("tool_call_id")}
-                    db_has_matching_ast = False
-                    for m in db_msgs:
-                        if m.get("role") == "assistant" and m.get("tool_calls"):
-                            ast_tc_ids = {tc.get("id") for tc in m["tool_calls"] if tc.get("id")}
-                            if new_tool_ids & ast_tc_ids:
-                                db_has_matching_ast = True
-                                break
-                    if not db_has_matching_ast and new_tool_ids:
-                        for m in messages:
-                            if m.get("role") == "assistant" and m.get("tool_calls"):
-                                ast_tc_ids = {tc.get("id") for tc in m["tool_calls"] if tc.get("id")}
-                                if new_tool_ids & ast_tc_ids:
-                                    client_new_msgs.insert(0, m)
-                                    print(f"⚠️ Race防护: 从客户端补充assistant(tool_calls)")
-                                    break
-        all_msgs = db_msgs + client_new_msgs
+                print(f"🔧 工具续跑: 丢弃客户端携带的{len(user_msgs)}条历史user")
+        # 工具结果轮次处理：只处理请求尾部的当前工具链，并用tool_call_id验证。
+        all_client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
+        if all_client_tools:
+            db_last = db_msgs[-1] if db_msgs else None
+            accepted_tools, rejected_tools, assistant_for_race = reconcile_active_tool_results(
+                db_last,
+                trailing_client_assistant,
+                trailing_client_tools,
+            )
+            historical_tool_count = max(0, len(all_client_tools) - len(trailing_client_tools))
+            rejected_total = historical_tool_count + len(rejected_tools)
+            if rejected_total:
+                print(
+                    f"🔧 去重: 丢弃{rejected_total}条非当前客户端tool "
+                    f"(历史{historical_tool_count} + 当前无效{len(rejected_tools)})"
+                )
+            if accepted_tools:
+                print(
+                    f"🔧 保留{len(accepted_tools)}条当前轮次tool "
+                    f"(id_hashes={[_short_hash_text(str(m.get('tool_call_id') or '')) for m in accepted_tools]})"
+                )
+
+            client_new_msgs = [m for m in client_new_msgs if m.get("role") != "tool"]
+            trailing_user = current_client_user
+            client_new_msgs = []
+            if assistant_for_race:
+                client_new_msgs.append(assistant_for_race)
+                print("⚠️ tool持久化竞态: 使用客户端真实assistant(tool_calls)补齐当前调用链")
+            client_new_msgs.extend(accepted_tools)
+            if trailing_user:
+                client_new_msgs.append(trailing_user)
+
+        all_msgs = client_system_msgs + db_msgs + client_new_msgs
         
         # 同步更新tool_messages，避免process_memories_background存重复的旧tool
         tool_messages = [m for m in client_new_msgs if m.get("role") == "tool"]
         
-        print(f"📦 分区模式: DB历史{len(db_msgs)}条 + 客户端消息{len(client_new_msgs)}条")
+        print(
+            f"📦 分区模式: DB历史{len(db_msgs)}条({cache_diag.get('history_read_mode')}) + "
+            f"客户端system{len(client_system_msgs)}条 + 客户端消息{len(client_new_msgs)}条"
+        )
         
         messages = await build_partitioned_messages(
             session_id, all_msgs, base_system_prompt, user_message, cache_diag=cache_diag

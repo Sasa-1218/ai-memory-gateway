@@ -5,9 +5,11 @@ on:
     branches:
       - fix/multimodal-images
       - feature/pawwake-4.2-synced
+      - fix/pawwake-aru-context-toolchain
   pull_request:
     branches:
       - main
+      - feature/pawwake-4.2-synced
   workflow_dispatch:
 
 permissions:
