@@ -144,6 +144,11 @@ CACHE_PARTITION_X = int(os.getenv("CACHE_PARTITION_X", "15"))
 CACHE_SUMMARY_MODEL = os.getenv("CACHE_SUMMARY_MODEL", "anthropic/claude-haiku-4.5")
 CACHE_PARTITION_TRIGGER = os.getenv("CACHE_PARTITION_TRIGGER", "rounds")  # rounds=按轮次 | time=按时间窗口
 CACHE_PARTITION_WINDOW = int(os.getenv("CACHE_PARTITION_WINDOW", "30"))  # 时间窗口（分钟），仅 trigger=time 时生效
+CLIENT_SYSTEM_PASSTHROUGH = os.getenv("CLIENT_SYSTEM_PASSTHROUGH", "false").lower() == "true"
+CLIENT_SYSTEM_CAPTURE = os.getenv("CLIENT_SYSTEM_CAPTURE", "false").lower() == "true"
+_last_client_system_capture = {
+    "captured_at": None, "count": 0, "chars": 0, "hash": "", "content": ""
+}
 PARTITION_SESSION_ID = os.getenv("PARTITION_SESSION_ID", "")
 
 def get_active_session_id() -> str:
@@ -503,6 +508,8 @@ async def lifespan(app: FastAPI):
                         "CACHE_PARTITION_ENABLED": lambda v: _parse_bool(v),
                         "CACHE_PARTITION_X": int, "CACHE_PARTITION_TRIGGER": str,
                         "CACHE_PARTITION_WINDOW": int, "CACHE_SUMMARY_MODEL": str,
+                        "CLIENT_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+                        "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
                         "SUMMARY_API_BASE_URL": str, "SUMMARY_API_KEY": str,
                         "CACHE_SUMMARY_BUDGET_CHARS": int, "SUMMARY_KEEP_RECENT": int,
                         "FORCE_STREAM": lambda v: _parse_bool(v),
@@ -4674,6 +4681,30 @@ async def chat_completions(request: Request):
     
     body = await request.json()
     messages = body.get("messages", [])
+
+    # ---------- 客户端system诊断（可只捕获、不注入） ----------
+    raw_client_system_msgs = [m for m in messages if m.get("role") == "system"]
+    if CLIENT_SYSTEM_CAPTURE and raw_client_system_msgs:
+        parts = []
+        for m in raw_client_system_msgs:
+            value = m.get("content")
+            if isinstance(value, list):
+                value = "\n".join(
+                    item.get("text", "")
+                    for item in value
+                    if isinstance(item, dict) and item.get("type") == "text"
+                )
+            if value is not None:
+                parts.append(str(value))
+        captured = "\n\n".join(p for p in parts if p)
+        global _last_client_system_capture
+        _last_client_system_capture = {
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "count": len(raw_client_system_msgs),
+            "chars": len(captured),
+            "hash": _short_hash_text(captured),
+            "content": captured,
+        }
     
     # ---------- 检测是否应跳过对话存储 ----------
     # 客户端通过header显式声明（如标题生成等辅助请求）
@@ -4769,7 +4800,10 @@ async def chat_completions(request: Request):
             cache_diag["db_history_rows"] = 0
         
         # 客户端system必须保留给build_partitioned_messages合并进网关system。
-        client_system_msgs = [m for m in messages if m.get("role") == "system"]
+        client_system_msgs = (
+            [m for m in messages if m.get("role") == "system"]
+            if CLIENT_SYSTEM_PASSTHROUGH else []
+        )
         # 非system消息后续按DB状态去重。
         client_new_msgs = [m for m in messages if m.get("role") != "system"]
         # 只把请求尾部连续的 assistant(tool_calls)->tool... 识别为“当前工具链”。
@@ -4842,6 +4876,8 @@ async def chat_completions(request: Request):
     
     else:
         # ---------- 原有逻辑：system prompt + 记忆注入 ----------
+        if not CLIENT_SYSTEM_PASSTHROUGH:
+            messages = [m for m in messages if m.get("role") != "system"]
         memory_block = ""
         if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
             memory_block = await build_system_prompt_with_memories(user_message)
@@ -7579,6 +7615,8 @@ async def get_settings():
             "CACHE_PARTITION_X":       int(db.get("CACHE_PARTITION_X") or CACHE_PARTITION_X),
             "CACHE_PARTITION_TRIGGER": db.get("CACHE_PARTITION_TRIGGER") or CACHE_PARTITION_TRIGGER,
             "CACHE_PARTITION_WINDOW":  int(db.get("CACHE_PARTITION_WINDOW") or CACHE_PARTITION_WINDOW),
+            "CLIENT_SYSTEM_PASSTHROUGH": _parse_bool(db.get("CLIENT_SYSTEM_PASSTHROUGH"), CLIENT_SYSTEM_PASSTHROUGH),
+            "CLIENT_SYSTEM_CAPTURE": _parse_bool(db.get("CLIENT_SYSTEM_CAPTURE"), CLIENT_SYSTEM_CAPTURE),
             "CACHE_SUMMARY_MODEL":     db.get("CACHE_SUMMARY_MODEL") or str(CACHE_SUMMARY_MODEL),
             "SUMMARY_API_BASE_URL":    db.get("SUMMARY_API_BASE_URL") or str(SUMMARY_API_BASE_URL),
             "SUMMARY_API_KEY":         _mask_key(summary_key_raw),
@@ -7615,6 +7653,17 @@ async def get_settings():
         return {"error": str(e)}
 
 
+@app.get("/api/client-system-diagnostic")
+async def get_client_system_diagnostic():
+    """Return only the most recently captured client system payload."""
+    return {
+        "status": "ok",
+        "passthrough": CLIENT_SYSTEM_PASSTHROUGH,
+        "capture_enabled": CLIENT_SYSTEM_CAPTURE,
+        "last": _last_client_system_capture,
+    }
+
+
 @app.put("/api/settings")
 async def save_settings(request: Request):
     """保存高级设置（写入数据库 + 热更新运行时变量，立即生效无需重启）"""
@@ -7642,6 +7691,8 @@ async def save_settings(request: Request):
             "CACHE_PARTITION_X":     int,
             "CACHE_PARTITION_TRIGGER": str,
             "CACHE_PARTITION_WINDOW": int,
+            "CLIENT_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+            "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
             "CACHE_SUMMARY_MODEL":   str,
             "SUMMARY_API_BASE_URL":  str,
             "SUMMARY_API_KEY":       str,
