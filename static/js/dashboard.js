@@ -3852,10 +3852,11 @@ async function continuityJson(url, options={}) {
 
 async function loadContinuity() {
     try {
-        const [diary,topics,todos] = await Promise.all([
+        const [diary,topics,todos,documents] = await Promise.all([
             continuityJson('/api/continuity/diary?limit=200'),
             continuityJson('/api/continuity/topics?limit=200'),
             continuityJson('/api/continuity/todos?limit=300'),
+            continuityJson('/api/continuity/documents?limit=200'),
         ]);
         const d=document.getElementById('diaryList');
         if(d) d.innerHTML=(diary.items||[]).map(x =>
@@ -3872,6 +3873,12 @@ async function loadContinuity() {
             '<div class="memory-actions"><button class="btn btn-sm btn-secondary" onclick="setTopicStatus(\''+continuityEscape(x.topic_id)+'\',\''+continuityEscape(x.title)+'\',\'completed\')">完成</button>'+
             '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'topic\','+x.id+')">版本</button></div></div>'
         ).join('') || '<p class="empty-state">还没有持续主题。</p>';
+        const docs=document.getElementById('documentList');
+        if(docs) docs.innerHTML=(documents.items||[]).map(x =>
+            '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.kind)+'</span> <span class="badge">v'+x.version+'</span></div>'+
+            '<div style="white-space:pre-wrap;margin-top:6px;">'+continuityEscape((x.content||'').slice(0,1200))+'</div>'+
+            '<div class="memory-actions"><button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'document\','+x.id+')">版本</button></div></div>'
+        ).join('') || '<p class="empty-state">还没有长期资料。</p>';
         const td=document.getElementById('todoList');
         if(td) td.innerHTML=(todos.items||[]).map(x =>
             '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.status)+'</span> <span class="badge">v'+x.version+'</span></div>'+
@@ -3906,6 +3913,16 @@ async function createTopicCard() {
 
 async function setTopicStatus(topicId,title,status) {
     await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic_id:topicId,title,status})});
+    loadContinuity();
+}
+
+async function createLongDocument() {
+    const title=document.getElementById('documentTitle')?.value.trim()||'';
+    const kind=document.getElementById('documentKind')?.value||'document';
+    const content=document.getElementById('documentContent')?.value.trim()||'';
+    if(!title||!content){ alert('标题和正文不能为空。'); return; }
+    await continuityJson('/api/continuity/documents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,kind,content})});
+    document.getElementById('documentTitle').value=''; document.getElementById('documentContent').value='';
     loadContinuity();
 }
 
