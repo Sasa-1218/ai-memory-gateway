@@ -4,9 +4,13 @@ on:
   push:
     branches:
       - fix/multimodal-images
+      - fix/aru-context-toolchain
+      - candidate/summary-aru-2026-12-02
   pull_request:
     branches:
       - main
+      - fix/multimodal-images
+      - feature/pawwake-4.2-synced
   workflow_dispatch:
 
 permissions:

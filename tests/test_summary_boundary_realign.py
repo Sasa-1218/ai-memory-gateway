@@ -15,7 +15,7 @@ def _load():
     funcs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     target = {"_parts", "_token", "_rounds", "_find_start", "preview", "confirm"}
     assert {n.name for n in funcs} == target
-    scope = {"hashlib": hashlib, "json": json, "HTTPException": HTTPException}
+    scope = {"hashlib": hashlib, "json": json, "HTTPException": HTTPException, "dt": dt}
     exec(compile(ast.fix_missing_locations(ast.Module(body=funcs, type_ignores=[])), "summary_boundary_realign.py", "exec"), scope)
     scope["CONFIRM_BOUNDARY"] = "确认摘要截止位置"
     return scope
@@ -147,6 +147,54 @@ class BoundaryRealignTests(unittest.IsolatedAsyncioTestCase):
             await self._confirm(first_id=55)
         self.assertEqual(cm.exception.status_code, 409)
         self.assertEqual(self.conn.snapshots, [])
+
+    async def test_new_tail_can_be_appended_without_invalidating_boundary(self):
+        p = await self._preview()
+        self.conn.rows.append({
+            "id": 130, "role": "user", "content": "new chat", "metadata": None,
+            "created_at": self.conn.rows[-1]["created_at"] + dt.timedelta(minutes=1),
+        })
+        result = await self.scope["confirm"]("s", 50, p["state_token"],
+            "确认摘要截止位置", p["preview_max_id"])
+        self.assertEqual(result["checkpoint_user_id"], 40)
+        self.assertEqual(self.conn.updates, 1)
+        self.assertEqual(len(self.conn.snapshots), 1)
+
+    async def test_new_tail_does_not_hide_edited_preview_history(self):
+        p = await self._preview()
+        self.conn.rows[0]["content"] = "changed"
+        self.conn.rows.append({
+            "id": 130, "role": "assistant", "content": "new", "metadata": None,
+            "created_at": self.conn.rows[-1]["created_at"] + dt.timedelta(minutes=1),
+        })
+        with self.assertRaises(HTTPException):
+            await self.scope["confirm"]("s", 50, p["state_token"],
+                "确认摘要截止位置", p["preview_max_id"])
+        self.assertEqual(self.conn.updates, 0)
+
+    async def test_backdated_insert_invalidates_preview(self):
+        p = await self._preview()
+        self.conn.rows.insert(1, {
+            "id": 130, "role": "assistant", "content": "late insert", "metadata": None,
+            "created_at": self.conn.rows[0]["created_at"],
+        })
+        with self.assertRaises(HTTPException):
+            await self.scope["confirm"]("s", 50, p["state_token"],
+                "确认摘要截止位置", p["preview_max_id"])
+        self.assertEqual(self.conn.updates, 0)
+
+    async def test_search_date_id_and_page(self):
+        p = await self.scope["preview"]("s", day="2026-11-17", page=2, limit=3)
+        self.assertEqual([x["id"] for x in p["candidates"]], [90, 80, 70])
+        self.assertEqual(p["total_pages"], 4)
+        self.assertEqual(p["matched_users"], 12)
+        q = await self.scope["preview"]("s", query="#50")
+        self.assertEqual([x["id"] for x in q["candidates"]], [50])
+        q = await self.scope["preview"]("s", query="msg 110")
+        self.assertEqual([x["id"] for x in q["candidates"]], [110])
+        q = await self.scope["preview"]("s", day="2026-11-18")
+        self.assertEqual(q["candidates"], [])
+        self.assertEqual(self.conn.updates, 0)
 
     async def test_stale_history_token_blocks(self):
         token = (await self._preview())["state_token"]

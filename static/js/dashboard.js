@@ -172,6 +172,9 @@ function switchSection(name) {
     if (name === 'experience-cards') {
         loadExperienceCards();
     }
+    if (name === 'continuity') {
+        loadContinuity();
+    }
     if (name === 'memory-extraction') {
         loadMemoryExtractionTrail();
     }
@@ -957,10 +960,19 @@ const EXPERIENCE_STATUS_LABELS = {
     deleted: '回收站',
     superseded: '已被纠正'
 };
-const EXPERIENCE_PAGE_SIZE = 12;
+let EXPERIENCE_PAGE_SIZE = Number(localStorage.getItem('experience_page_size') || 12);
 let experiencePage = 1;
 let experienceSelectedIds = new Set();
 let experienceVisiblePage = [];
+
+function changeExperiencePageSize() {
+    const el = document.getElementById('experiencePageSize');
+    const value = Number(el?.value || 12);
+    EXPERIENCE_PAGE_SIZE = [12,24,48,96].includes(value) ? value : 12;
+    localStorage.setItem('experience_page_size', String(EXPERIENCE_PAGE_SIZE));
+    experiencePage = 1;
+    renderExperienceCards();
+}
 
 function resetExperienceCardFilters() {
     experiencePage = 1;
@@ -1066,6 +1078,8 @@ async function bulkReviewExperiences(operation) {
 
 async function loadExperienceCards(keepPage = false) {
     const list = document.getElementById('experienceCardList');
+    const sizeEl = document.getElementById('experiencePageSize');
+    if (sizeEl) sizeEl.value = String(EXPERIENCE_PAGE_SIZE);
     if (!list) return;
     const status = document.getElementById('experienceCardStatus')?.value || '';
     list.innerHTML = '<div class="card" style="padding:20px;">正在读取经历卡…</div>';
@@ -1459,12 +1473,63 @@ function renderTable(mems, startIndex) {
             '<td class="col-time">' + fmtTime(m.created_at) + '</td>' +
             '<td class="col-actions"><div class="row-actions">' +
                 '<button class="btn btn-primary btn-sm" onclick="saveMem(' + m.id + ')">保存</button>' +
+                '<button class="btn btn-secondary btn-sm" onclick="previewMemoryLineage(' + m.id + ')">来源链</button>' +
+                (m.is_active ? '<button class="btn btn-secondary btn-sm" onclick="togglePinnedMemory(' + m.id + ', ' + (!m.is_pinned) + ')">' + (m.is_pinned ? '取消固定' : '固定') + '</button>' : '') +
                 revertBtn +
                 restoreBtn +
                 deleteBtn +
             '</div></td>' +
             '</tr>';
     }).join('');
+}
+
+async function togglePinnedMemory(memoryId, pinned) {
+    try {
+        const response = await fetch('/api/memories/' + encodeURIComponent(memoryId) + '/pin', {
+            method: 'PUT', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({pinned: !!pinned}),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || 'HTTP ' + response.status);
+        await loadMemories();
+        showManageMsg('success', pinned ? '已固定记忆 #' + memoryId : '已取消固定 #' + memoryId);
+    } catch (error) {
+        showManageMsg('error', '固定记忆失败：' + error.message);
+    }
+}
+
+async function previewMemoryLineage(memoryId) {
+    // This is a read-only preview; ancestry IDs are memories, not conversation messages.
+    try {
+        const response = await fetch('/api/memories/' + encodeURIComponent(memoryId) + '/lineage', {cache: 'no-store'});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const result = await response.json();
+        const ancestors = Array.isArray(result.source_memory_ids) ? result.source_memory_ids : [];
+        const missing = Array.isArray(result.missing_memory_ids) ? result.missing_memory_ids : [];
+        let verifiedSource = '原始对话消息：目前没有可核实的直接来源；记忆编号不能当作消息编号。';
+        try {
+            const sourceResp = await fetch('/api/memories/' + encodeURIComponent(memoryId) + '/sources', {cache:'no-store'});
+            if (sourceResp.ok) {
+                const sourceData = await sourceResp.json();
+                if (sourceData.complete && Array.isArray(sourceData.source_message_ids)) {
+                    verifiedSource = '已核实的原始对话消息 ID：' + sourceData.source_message_ids.join(', ') +
+                        '（会话 ' + (sourceData.source_session || '未知') + '）';
+                }
+            }
+        } catch (_) { /* Keep conservative unknown-source label. */ }
+        const lines = [
+            '记忆 #' + memoryId + ' 的来源链（只读）',
+            '找到的记忆编号：' + (ancestors.join(', ') || '无'),
+            '来源会话：' + (result.source_session || '尚无法确定'),
+            '合并关系是否完整：' + (result.lineage_complete ? '是' : '否'),
+            '缺失记忆编号：' + (missing.join(', ') || '无'),
+            result.truncated ? '来源链超过查询限制，结果已截断。' : '',
+            verifiedSource,
+        ].filter(Boolean);
+        alert(lines.join('\n'));
+    } catch (error) {
+        alert('读取记忆来源失败：' + error.message);
+    }
 }
 
 function escHtml(s) {
@@ -2818,6 +2883,55 @@ async function deleteConversation(sessionId) {
     }
 }
 
+async function loadConversationRecycleBin() {
+    const target = document.getElementById('conversationRecycleList');
+    if (!target) return;
+    target.textContent = '正在加载回收站…';
+    try {
+        const res = await fetch('/api/conversations/recycle-bin', {cache:'no-store'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!items.length) { target.textContent = '回收站为空'; return; }
+        target.innerHTML = items.map(item => {
+            const id = Number(item.id);
+            const title = escHtml(String(item.session_id || ''));
+            const count = Number(item.message_count || 0);
+            const date = escHtml(String(item.deleted_at || ''));
+            return '<div class="card" style="margin:8px 0;padding:12px;">' +
+                '<b>' + title + '</b> · ' + count + ' 条消息 · ' + date +
+                '<div style="margin-top:8px;display:flex;gap:8px;">' +
+                '<button class="btn btn-primary btn-sm" onclick="restoreConversationFromRecycle(' + id + ')">恢复</button>' +
+                '<button class="btn btn-secondary btn-sm" onclick="purgeConversationFromRecycle(' + id + ')">永久清除</button>' +
+                '</div></div>';
+        }).join('');
+    } catch(e) {
+        target.textContent = '加载回收站失败：' + e.message;
+    }
+}
+
+async function restoreConversationFromRecycle(id) {
+    if (!confirm('恢复整个对话及其摘要状态？若同名会话已经被重新使用，恢复会被拒绝。')) return;
+    try {
+        const res = await fetch('/api/conversations/recycle-bin/' + encodeURIComponent(id) + '/restore', {method:'POST'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
+        await loadConversationRecycleBin();
+        loadConversationList(1);
+    } catch(e) { alert('恢复失败：' + e.message); }
+}
+
+async function purgeConversationFromRecycle(id) {
+    if (!confirm('这将永久删除回收站里的原始对话和摘要快照，无法通过回收站恢复。确定？')) return;
+    if (!confirm('再次确认：永久清除这份回收站备份？')) return;
+    try {
+        const res = await fetch('/api/conversations/recycle-bin/' + encodeURIComponent(id) + '?confirm=true', {method:'DELETE'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
+        await loadConversationRecycleBin();
+    } catch(e) { alert('永久清除失败：' + e.message); }
+}
+
 // 多选功能
 function toggleConvSelectAll(checked) {
     document.querySelectorAll('.conv-checkbox').forEach(cb => { cb.checked = checked; });
@@ -2945,6 +3059,9 @@ function formatConvTime(isoStr) {
 let _threadData = { threads: [], active_session_id: '' };
 let _summaryEditSid = '';
 let _summaryOriginalText = '';
+let _summaryWholeToken = null;
+let _summaryWholeSaving = false;
+let _summaryPane = 'read';
 let _summarySectionState = null;
 let _summarySelectedSection = null;
 let _summarySelectedKey = '';
@@ -3135,40 +3252,65 @@ async function deleteThread(sessionId, messageCount) {
     }
 }
 
+function wholeSummaryIsDirty() {
+    return !!_summaryWholeToken && document.getElementById('summary-editor').value !== _summaryOriginalText;
+}
+
+function setSummaryPane(pane, force = false) {
+    if (!['read','edit','section','range'].includes(pane)) return;
+    if (!force && (_summaryWholeSaving || _summarySectionSaving || _summaryRangeSaving)) return;
+    // Reading does not discard drafts. Switch between different editing modes
+    // only after confirmation so that an older draft cannot overwrite a newer edit.
+    if (!force && pane !== _summaryPane && pane !== 'read' &&
+        (wholeSummaryIsDirty() && pane !== 'edit' ||
+         summarySectionIsDirty() && pane !== 'section' ||
+         summaryRangeIsDirty() && pane !== 'range')) {
+        if (!confirm('其他编辑区域有未保存的修改。放弃这些修改并切换吗？')) return;
+        if (pane !== 'edit') document.getElementById('summary-editor').value = _summaryOriginalText;
+        if (pane !== 'section' && _summarySectionState) selectSummarySection(true);
+        if (pane !== 'range' && _summaryRangeSnapshot) updateSummaryRangeSelection(true);
+        updateSummaryCharCount();
+    }
+    _summaryPane = pane;
+    for (const name of ['read','edit','section','range']) {
+        document.getElementById('summary-pane-' + name).hidden = name !== pane;
+    }
+    for (const button of document.querySelectorAll('[data-summary-pane]')) {
+        const active = button.dataset.summaryPane === pane;
+        button.classList.toggle('btn-primary', active);
+        button.setAttribute('aria-pressed', String(active));
+    }
+    document.getElementById('summary-modal-body').scrollTop = 0;
+}
+
 async function openSummaryModal(sessionId) {
     _summaryEditSid = sessionId;
+    _summaryOriginalText = '';
+    _summaryWholeToken = null;
+    _summarySectionState = null;
+    _summarySelectedSection = null;
+    _summarySelectedKey = '';
+    _summaryRangeOriginal = '';
+    _summaryRangeSnapshot = null;
     document.getElementById('summary-modal-sid').textContent = sessionId;
-    
-    // 获取完整摘要
-    try {
-        const resp = await fetch('/api/partition/status');
-        const status = await resp.json();
-        
-        // 如果是活跃session就直接用status的摘要，否则单独获取
-        let summary = '';
-        if (sessionId === status.active_session_id) {
-            summary = status.summary || '';
-        } else {
-            // 找对应thread的摘要
-            const thread = _threadData.threads.find(t => t.session_id === sessionId);
-            if (thread) summary = thread.summary || '';
-        }
-        
-        document.getElementById('summary-editor').value = summary;
-        _summaryOriginalText = summary;
-        document.getElementById('summaryWholeSaveBtn').disabled = false;
-        updateSummaryCharCount();
-        document.getElementById('summaryModal').style.display = 'flex';
-        await refreshSummarySections();
-    } catch(e) {
-        alert('获取摘要失败: ' + e.message);
-    }
+    document.getElementById('summary-editor').value = '';
+    document.getElementById('summary-full-preview').textContent = '';
+    document.getElementById('summary-full-status').textContent = '正在读取完整摘要…';
+    document.getElementById('summary-whole-status').textContent = '';
+    document.getElementById('summaryWholeSaveBtn').disabled = true;
+    document.getElementById('summaryModal').style.display = 'flex';
+    setSummaryPane('read', true);
+    await refreshSummarySections();
 }
 
 function closeSummaryModal() {
+    if (_summaryWholeSaving || _summarySectionSaving || _summaryRangeSaving) return;
+    if ((wholeSummaryIsDirty() || summarySectionIsDirty() || summaryRangeIsDirty()) &&
+        !confirm('还有未保存的摘要修改，确定关闭并放弃草稿吗？')) return;
     document.getElementById('summaryModal').style.display = 'none';
     _summaryEditSid = '';
     _summaryOriginalText = '';
+    _summaryWholeToken = null;
     _summarySectionState = null;
     _summarySelectedSection = null;
     _summarySelectedKey = '';
@@ -3193,11 +3335,12 @@ function summarySectionIsDirty() {
 
 async function refreshSummarySections() {
     if (!_summaryEditSid) return;
-    if (_summarySectionState && (summarySectionIsDirty() || summaryRangeIsDirty()) &&
+    if (_summarySectionState && (wholeSummaryIsDirty() || summarySectionIsDirty() || summaryRangeIsDirty()) &&
         !confirm('当前编辑内容有尚未保存的修改。确定放弃这些修改并重新加载吗？')) return;
     const msg = document.getElementById('summarySectionMessage');
     const btn = document.getElementById('summarySectionSaveBtn');
     msg.textContent = '正在读取日期小节…';
+    const loadingSid = _summaryEditSid;
     btn.disabled = true;
     try {
         const resp = await fetch(
@@ -3205,7 +3348,16 @@ async function refreshSummarySections() {
             {cache:'no-store'});
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || 'HTTP ' + resp.status);
+        if (_summaryEditSid !== loadingSid) return;
+        if (typeof data.summary !== 'string' || typeof data.whole_state_token !== 'string') throw new Error('摘要接口版本不一致，请刷新页面');
         _summarySectionState = data;
+        _summaryWholeToken = data.whole_state_token;
+        _summaryOriginalText = data.summary;
+        document.getElementById('summary-editor').value = data.summary;
+        document.getElementById('summary-full-preview').textContent = data.summary || '当前没有摘要。';
+        document.getElementById('summary-full-status').textContent = '完整摘要 · ' + data.summary.length + ' 字';
+        document.getElementById('summaryWholeSaveBtn').disabled = false;
+        updateSummaryCharCount();
         const sel = document.getElementById('summarySectionSelect');
         const priorKey = _summarySelectedKey;
         sel.replaceChildren();
@@ -3234,8 +3386,12 @@ async function refreshSummarySections() {
             (suspect.length ? '\n警告：当前节发现疑似被拼接的日期标题：' +
                 suspect.join('、') + '。已禁止保存本节，请核对快照。' : '');
     } catch (err) {
+        if (_summaryEditSid !== loadingSid) return;
         _summarySectionState = null;
         _summarySelectedSection = null;
+        _summaryWholeToken = null;
+        document.getElementById('summaryWholeSaveBtn').disabled = true;
+        document.getElementById('summary-full-status').textContent = '读取失败：' + err.message;
         document.getElementById('summarySectionEditor').value = '';
         msg.textContent = '加载失败：' + err.message;
     } finally {
@@ -3356,9 +3512,7 @@ async function saveSummarySection() {
             data.previous_summary_length + ' → ' + data.summary_length +
             '（' + (totalDelta >= 0 ? '+' : '') + totalDelta +
             '）。修改前快照 #' + data.snapshot_id + '。';
-        // The legacy full-summary textarea was opened before this atomic edit.
-        // Disable its write button until the modal is reopened with fresh data.
-        document.getElementById('summaryWholeSaveBtn').disabled = true;
+        // refreshSummarySections has already replaced the full-text editor and its token.
         await loadThreads();
     } catch (err) {
         message.textContent = '未确认保存：' + err.message +
@@ -3544,54 +3698,58 @@ document.addEventListener('DOMContentLoaded', () => {
     if (editor) editor.addEventListener('input', updateSummaryCharCount);
 });
 
-async function saveSummary() {
+async function submitWholeSummary(clear = false) {
+    if (!_summaryEditSid || !_summaryWholeToken || _summaryWholeSaving ||
+        _summarySectionSaving || _summaryRangeSaving) return;
     const summary = document.getElementById('summary-editor').value;
-    if (summary === _summaryOriginalText) {
-        closeSummaryModal();
+    if (!clear && summary === _summaryOriginalText) { setSummaryPane('read', true); return; }
+    if (!clear && !summary.trim()) {
+        alert('如需清空摘要，请使用清空按钮。');
         return;
     }
-    if (!confirm('确定覆盖保存当前摘要吗？\n\n这会替换该 session 当前摘要内容，不是追加。')) return;
-    
+    if (clear && !confirm('确定清空当前摘要？会自动备份原文并重置摘要检查点；之后可能重新整理历史，产生额外模型费用。')) return;
+    if (!clear && !confirm('确定覆盖整份摘要？会自动备份旧版本，并检查是否有新增摘要。')) return;
+    const status = document.getElementById('summary-whole-status');
+    const saveButton = document.getElementById('summaryWholeSaveBtn');
+    _summaryWholeSaving = true;
+    saveButton.disabled = true;
+    status.textContent = '正在校验并保存…';
     try {
+        const body = {session_id: _summaryEditSid, whole_state_token: _summaryWholeToken};
+        if (!clear) body.summary = summary;
         const resp = await fetch('/api/partition/summary', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: _summaryEditSid, summary: summary })
+            method: clear ? 'DELETE' : 'PUT',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify(body)
         });
         const data = await resp.json();
-        if (data.error) {
-            alert('保存失败: ' + data.error);
+        if (!resp.ok || data.error || data.status !== 'ok') {
+            throw new Error(data.error || data.detail || 'HTTP ' + resp.status);
+        }
+        _summarySectionState = null;
+        _summaryOriginalText = clear ? '' : summary;
+        document.getElementById('summary-editor').value = _summaryOriginalText;
+        await refreshSummarySections();
+        if (!_summaryWholeToken) {
+            status.textContent = '服务器已确认保存，但重新读取失败。请勿重复提交；先关闭重开核对，并查看历史摘要中的自动快照。';
             return;
         }
-        
-        closeSummaryModal();
-        loadThreads();
-    } catch(e) {
-        alert('请求失败: ' + e.message);
+        setSummaryPane('read', true);
+        document.getElementById('summary-full-status').textContent =
+            (clear ? '已清空。' : '已保存。') +
+            (data.previous_state_backed_up ? ' 修改前版本已自动保存到历史摘要。' : '') +
+            ' 当前 ' + _summaryOriginalText.length + ' 字。';
+        await loadThreads();
+    } catch (e) {
+        status.textContent = '尚未确认保存：' + e.message + '。草稿仍保留。若版本已变化，请先复制草稿，再关闭重开核对。';
+    } finally {
+        _summaryWholeSaving = false;
+        saveButton.disabled = !_summaryWholeToken;
     }
 }
 
-async function clearSummary() {
-    if (!confirm(`确定清空「${_summaryEditSid}」的摘要吗？此操作不可撤销。`)) return;
-    
-    try {
-        const resp = await fetch('/api/partition/summary', {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ session_id: _summaryEditSid })
-        });
-        const data = await resp.json();
-        if (data.error) {
-            alert('清空失败: ' + data.error);
-            return;
-        }
-        
-        closeSummaryModal();
-        loadThreads();
-    } catch(e) {
-        alert('请求失败: ' + e.message);
-    }
-}
+async function saveSummary() { await submitWholeSummary(false); }
+async function clearSummary() { await submitWholeSummary(true); }
 
 // ============================================
 // 记忆向量补算
@@ -3681,6 +3839,168 @@ function updateBackfillProgress(done, total) {
 
 
 // ============================================
+// 日历日记 / 信息卡 / 待办
+// ============================================
+function continuityEscape(value) { return escapeHtml(String(value ?? '')); }
+
+async function continuityJson(url, options={}) {
+    const response = await fetch(url, {cache:'no-store', ...options});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || data.error || ('HTTP ' + response.status));
+    return data;
+}
+
+async function loadContinuity() {
+    try {
+        const [diary,topics,todos,documents] = await Promise.all([
+            continuityJson('/api/continuity/diary?limit=200'),
+            continuityJson('/api/continuity/topics?limit=200'),
+            continuityJson('/api/continuity/todos?limit=300'),
+            continuityJson('/api/continuity/documents?limit=200'),
+        ]);
+        const d=document.getElementById('diaryList');
+        if(d) d.innerHTML=(diary.items||[]).map(x =>
+            '<div class="memory-card"><div><strong>'+continuityEscape(x.date_start+(x.date_end!==x.date_start?' 至 '+x.date_end:''))+
+            (x.title?' · '+x.title:'')+'</strong> <span class="badge">v'+x.version+'</span></div>'+
+            '<div style="white-space:pre-wrap;margin-top:6px;">'+continuityEscape(x.content)+'</div>'+
+            '<div class="memory-actions">'+((x.source_message_ids||[]).length?'<button class="btn btn-sm btn-secondary" onclick="regenerateDiaryEntry('+x.id+')">从原文重生成</button>':'')+
+            '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'diary\','+x.id+')">版本</button></div></div>'
+        ).join('') || '<p class="empty-state">还没有日历日记。</p>';
+        const t=document.getElementById('topicList');
+        if(t) t.innerHTML=(topics.items||[]).map(x =>
+            '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.status)+'</span> <span class="badge">v'+x.version+'</span></div>'+
+            '<div style="margin-top:6px;">'+continuityEscape(x.current_state||x.background||'')+'</div>'+
+            ((x.next_steps||[]).length?'<div style="margin-top:6px;color:var(--text-muted);">下一步：'+continuityEscape((x.next_steps||[]).join('、'))+'</div>':'')+
+            '<div class="memory-actions"><button class="btn btn-sm btn-secondary" onclick="setTopicStatus(\''+continuityEscape(x.topic_id)+'\',\''+continuityEscape(x.title)+'\',\'completed\')">完成</button>'+
+            '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'topic\','+x.id+')">版本</button></div></div>'
+        ).join('') || '<p class="empty-state">还没有持续主题。</p>';
+        const docs=document.getElementById('documentList');
+        if(docs) docs.innerHTML=(documents.items||[]).map(x =>
+            '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.kind)+'</span> <span class="badge">v'+x.version+'</span></div>'+
+            '<div style="white-space:pre-wrap;margin-top:6px;">'+continuityEscape((x.content||'').slice(0,1200))+'</div>'+
+            '<div class="memory-actions"><button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'document\','+x.id+')">版本</button></div></div>'
+        ).join('') || '<p class="empty-state">还没有长期资料。</p>';
+        const td=document.getElementById('todoList');
+        if(td) td.innerHTML=(todos.items||[]).map(x =>
+            '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.status)+'</span> <span class="badge">v'+x.version+'</span></div>'+
+            (x.details?'<div style="margin-top:6px;">'+continuityEscape(x.details)+'</div>':'')+
+            '<div class="memory-actions">'+(x.status!=='completed'?'<button class="btn btn-sm btn-secondary" onclick="setTodoStatus(\''+continuityEscape(x.stable_id)+'\',\''+continuityEscape(x.title)+'\',\''+continuityEscape(x.details)+'\',\'completed\')">完成</button>':'')+
+            '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'todo\','+x.id+')">版本</button></div></div>'
+        ).join('') || '<p class="empty-state">还没有待办。</p>';
+    } catch(e) {
+        const el=document.getElementById('continuityPreview'); if(el) el.textContent='读取失败：'+e.message;
+    }
+}
+
+async function createDiaryEntry() {
+    const date=document.getElementById('diaryDate')?.value;
+    const title=document.getElementById('diaryTitle')?.value.trim()||'';
+    const content=document.getElementById('diaryContent')?.value.trim()||'';
+    if(!date||!content){ alert('日期和正文不能为空。'); return; }
+    await continuityJson('/api/continuity/diary',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date_start:date,date_end:date,title,content})});
+    document.getElementById('diaryContent').value=''; document.getElementById('diaryTitle').value='';
+    loadContinuity();
+}
+
+async function regenerateDiaryEntry(id) {
+    if(!confirm('只会使用这篇日记已核实的原始消息来源重生成，并自动保留当前版本。继续？')) return;
+    const el=document.getElementById('continuityPreview');
+    if(el) el.textContent='正在从已核实原文重生成…';
+    try {
+        const data=await continuityJson('/api/continuity/diary/'+id+'/regenerate',{method:'POST'});
+        if(el) el.textContent='重生成完成。来源消息：'+(data.source_message_ids||[]).join('、');
+        loadContinuity();
+    } catch(e){ if(el) el.textContent='重生成失败：'+e.message; }
+}
+
+async function createTopicCard() {
+    const title=document.getElementById('topicTitle')?.value.trim()||'';
+    const state=document.getElementById('topicState')?.value.trim()||'';
+    const next=(document.getElementById('topicNext')?.value||'').split('｜').map(x=>x.trim()).filter(Boolean);
+    if(!title){ alert('主题标题不能为空。'); return; }
+    await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,current_state:state,next_steps:next,status:'active'})});
+    document.getElementById('topicTitle').value=''; document.getElementById('topicState').value=''; document.getElementById('topicNext').value='';
+    loadContinuity();
+}
+
+async function setTopicStatus(topicId,title,status) {
+    await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic_id:topicId,title,status})});
+    loadContinuity();
+}
+
+async function createLongDocument() {
+    const title=document.getElementById('documentTitle')?.value.trim()||'';
+    const kind=document.getElementById('documentKind')?.value||'document';
+    const content=document.getElementById('documentContent')?.value.trim()||'';
+    if(!title||!content){ alert('标题和正文不能为空。'); return; }
+    await continuityJson('/api/continuity/documents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,kind,content})});
+    document.getElementById('documentTitle').value=''; document.getElementById('documentContent').value='';
+    loadContinuity();
+}
+
+async function createTodoItem() {
+    const title=document.getElementById('todoTitle')?.value.trim()||'';
+    const details=document.getElementById('todoDetails')?.value.trim()||'';
+    const status=document.getElementById('todoStatus')?.value||'pending';
+    if(!title){ alert('待办标题不能为空。'); return; }
+    await continuityJson('/api/continuity/todos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,details,status})});
+    document.getElementById('todoTitle').value=''; document.getElementById('todoDetails').value='';
+    loadContinuity();
+}
+
+async function setTodoStatus(stableId,title,details,status) {
+    await continuityJson('/api/continuity/todos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({stable_id:stableId,title,details,status})});
+    loadContinuity();
+}
+
+async function showContinuityVersions(kind,id) {
+    try {
+        const data=await continuityJson('/api/continuity/'+kind+'/'+id+'/versions');
+        const el=document.getElementById('continuityPreview');
+        el.textContent=(data.items||[]).map(v=>'v'+v.version+' · '+(v.created_at||'')+' · '+(v.reason||'')+'\n'+JSON.stringify(v.snapshot,null,2)).join('\n\n') || '还没有历史版本。';
+        if ((data.items||[]).length) {
+            const version=prompt('要恢复历史版本的话，输入版本号；只查看请取消。');
+            if(version!==null && version.trim()!=='') {
+                if(!confirm('恢复 v'+version+'？当前内容会先自动保存成一个新历史版本。')) return;
+                await continuityJson('/api/continuity/'+kind+'/'+id+'/restore/'+Number(version),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:'确认恢复版本'})});
+                el.textContent='已恢复 v'+version+'；恢复前的当前内容也已保存到版本历史。';
+                loadContinuity();
+            }
+        }
+    } catch(e){ document.getElementById('continuityPreview').textContent='读取版本失败：'+e.message; }
+}
+
+async function runContinuityOrganizerNow() {
+    const el=document.getElementById('continuityPreview');
+    if(el) el.textContent='正在整理检查点之后的新增聊天…';
+    try {
+        const data=await continuityJson('/api/continuity/organize-now',{method:'POST'});
+        if(el) el.textContent='增量整理结果：\n'+JSON.stringify(data,null,2);
+        loadContinuity();
+    } catch(e) {
+        if(el) el.textContent='整理失败：'+e.message;
+    }
+}
+
+async function previewContinuityContext() {
+    const data=await continuityJson('/api/continuity/context-preview');
+    document.getElementById('continuityPreview').textContent='当前注入开关：'+(data.enabled?'开启':'关闭')+'\n字符：'+data.chars+'\n\n'+(data.text||'[空]');
+}
+
+async function previewSummaryDiaryImport() {
+    const data=await continuityJson('/api/continuity/summary-import/preview',{method:'POST'});
+    document.getElementById('continuityPreview').textContent='可识别 '+data.count+' 个明确日期段。预览不写数据库。\n\n'+
+        (data.sections||[]).map(x=>x.date_start+(x.date_end!==x.date_start?' 至 '+x.date_end:'')+' · '+x.title+'\n'+x.content).join('\n\n');
+}
+
+async function executeSummaryDiaryImport() {
+    if(!confirm('只导入当前摘要中带明确日期标题的段落；不会修改摘要，也不会猜来源消息 ID。继续？')) return;
+    const data=await continuityJson('/api/continuity/summary-import/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:'确认导入日历'})});
+    document.getElementById('continuityPreview').textContent='导入完成：识别 '+data.sections+'，新增 '+data.inserted+'，已存在跳过 '+data.skipped+'。';
+    loadContinuity();
+}
+
+// ============================================
 // 设置面板
 // ============================================
 
@@ -3689,12 +4009,12 @@ let _modelList = [];
 
 // 所有需要读写的字段 key（开源版：EMBEDDING_API_KEY + EMBEDDING_BASE_URL）
 const _SETTINGS_FIELDS = {
-    str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING',
+    str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING', 'MEMORY_RERANK_MODEL', 'MEMORY_QUERY_ALIASES_JSON',
           'CACHE_SUMMARY_MODEL', 'SUMMARY_API_BASE_URL', 'SUMMARY_API_KEY', 'CACHE_PARTITION_TRIGGER', 'EMBEDDING_API_KEY', 'EMBEDDING_BASE_URL', 'EMBEDDING_MODEL', 'REASONING_EFFORT',
          'role_display_user', 'role_display_assistant'],
-    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM'],
+    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_CARD_AUTO_SILENCE_MINUTES', 'EXPERIENCE_CARD_AUTO_POLL_MINUTES', 'EXPERIENCE_CARD_AUTO_BATCH_LIMIT', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS', 'IO_CONTEXT_CHAT_EVERY_ROUNDS', 'IO_CONTEXT_CHAT_MAX_CHARS', 'CONTINUITY_RECENT_DAYS', 'CONTINUITY_MAX_CHARS', 'CONTINUITY_AUTO_POLL_MINUTES', 'CONTINUITY_AUTO_SILENCE_MINUTES', 'CONTINUITY_AUTO_BATCH_LIMIT'],
     float: ['MIN_SCORE_THRESHOLD'],
-    bool: ['MEMORY_ENABLED', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
+    bool: ['MEMORY_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'PUSH_TRIGGER_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'CONTINUITY_CONTEXT_ENABLED', 'CONTINUITY_INCLUDE_TOPICS', 'CONTINUITY_INCLUDE_TODOS', 'DIARY_AUTO_SYNC_SUMMARY_ENABLED', 'CONTINUITY_AUTO_ORGANIZE_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
     text: ['systemPrompt'],
@@ -3797,6 +4117,89 @@ async function loadSettings() {
         showSettingsMsg('error', '加载设置失败: ' + e.message);
     }
 }
+
+async function loadClientSystemDiagnostic() {
+    const el = document.getElementById('client-system-diagnostic');
+    if (!el) return;
+    el.textContent = '读取中…';
+    try {
+        const resp = await fetch('/api/client-system-diagnostic');
+        const data = await resp.json();
+        if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+        const last = data.last || {};
+        if (!last.captured_at) {
+            el.textContent = '还没有捕获到客户端 System。先开启“捕获最近一次客户端 System”，保存设置后，从想检查的客户端发送一条消息。';
+            return;
+        }
+        const seg = last.segments || {};
+        el.textContent =
+            '客户端基础 System：' + (data.base_passthrough ? '开启' : '关闭') + '\n' +
+            'World lore：' + (data.worldbook_passthrough ? '开启' : '关闭') + '\n' +
+            'Aru 组件说明：' + (data.aru_components_passthrough ? '开启' : '关闭') + '\n' +
+            '捕获：' + (data.capture_enabled ? '开启' : '关闭') + '\n' +
+            '时间：' + last.captured_at + '\n' +
+            '数量：' + (last.count ?? 0) + ' 条\n' +
+            '总字符：' + (last.chars ?? 0) + '\n' +
+            '分段字符：基础 ' + (seg.base_chars ?? 0) + ' / 世界书 ' + (seg.world_lore_chars ?? 0) + ' / 组件 ' + (seg.aru_component_chars ?? 0) + '\n' +
+            'Hash：' + (last.hash || '') + '\n\n' +
+            (last.content || '[空]');
+    } catch (e) {
+        el.textContent = '读取失败：' + e.message;
+    }
+}
+
+async function loadOutboundDiagnostic() {
+    const el = document.getElementById('outbound-diagnostic');
+    if (!el) return;
+    el.textContent = '读取中…';
+    try {
+        const resp = await fetch('/api/outbound-diagnostic', {cache:'no-store'});
+        const data = await resp.json();
+        if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!items.length) {
+            el.textContent = '还没有最终上游结构记录。发送一条聊天消息后再查看。';
+            return;
+        }
+        el.textContent = items.map((item, idx) => {
+            const cache = item.cache || {};
+            const params = item.generation_params || {};
+            const recall = item.memory_recall || {};
+            const lines = [
+                '—— #' + (idx + 1) + ' ' + (item.captured_at || '') + ' ——',
+                'UA: ' + (item.user_agent || '[空]'),
+                '参数: ' + JSON.stringify(params),
+                '结构: mode=' + (cache.mode ?? '?') +
+                    ' / summary=' + (cache.summary_chars ?? '?') +
+                    ' / A=' + (cache.a_messages ?? '?') +
+                    ' / B=' + (cache.b_messages ?? '?') +
+                    ' / continuity=' + (cache.continuity_chars ?? 0) +
+                    ' / memory=' + (cache.memory_chars ?? 0) +
+                    ' / experience=' + (cache.experience_chars ?? 0) +
+                    ' / IO=' + (cache.io_chars ?? 0),
+                '当前用户消息 index=' + (item.current_user_index ?? '无') +
+                    ' / 总 messages=' + (item.message_count ?? 0),
+                '记忆召回: 候选=' + JSON.stringify(recall.raw_candidate_ids || []) +
+                    ' / 去重后=' + JSON.stringify(recall.after_dedup_ids || []) +
+                    ' / 最终=' + JSON.stringify(recall.selected_ids || []) +
+                    ' / 固定=' + JSON.stringify(recall.pinned_ids || []) +
+                    ' / rerank=' + (!!recall.rerank_enabled) +
+                    ' / alias=' + (!!recall.alias_enabled),
+            ];
+            for (const m of (item.messages || [])) {
+                lines.push(
+                    '[' + m.index + '] ' + m.role + ' · ' + m.chars + '字' +
+                    (m.has_tool_calls ? ' · tool_calls' : '') +
+                    '\n' + (m.head || '')
+                );
+            }
+            return lines.join('\n');
+        }).join('\n\n');
+    } catch (e) {
+        el.textContent = '读取失败：' + e.message;
+    }
+}
+
 
 async function saveSettings() {
     const btn = document.getElementById('save-settings-btn');

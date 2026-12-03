@@ -23,6 +23,7 @@ import hashlib
 import base64
 import logging
 import time
+import contextvars
 import httpx
 from datetime import datetime, timedelta, timezone, date as date_cls
 from contextlib import asynccontextmanager
@@ -42,7 +43,7 @@ except Exception:
     jwt = None
     RSAAlgorithm = None
 
-from database import init_tables, close_pool, save_message, search_memories, save_memory, get_all_memories_count, get_recent_memories, get_recent_memories_detail, get_all_memories, get_pool, get_all_memories_detail, update_memory, delete_memory, delete_memories_batch, get_gateway_config, set_gateway_config, get_all_gateway_config, get_conversation_messages, get_recent_conversation_messages, get_last_conversation_message_time, get_push_metadata_since, get_session_cache_state, save_session_cache_state, delete_session_cache_state, save_token_usage, ensure_token_usage_table, get_conversations_paginated, delete_conversation, batch_delete_conversations, merge_sessions_to_target, list_all_session_cache_states, export_all_conversations, import_conversations, get_last_user_content, update_last_assistant_message, db_row_to_message, backfill_memory_embeddings, get_pending_memory_embedding_count, search_conversations, update_message_content, rename_session_id, get_fragments_by_date, get_fragments_by_date_range, create_event_memory, deactivate_memories, promote_to_core, merge_memories, check_duplicate_memory, update_memory_with_layer, get_layer_statistics, cleanup_old_fragments, revert_merge, save_shadow_push_decision, save_shadow_mind_state, get_shadow_mind_state, get_recent_drive_events, settle_shadow_mind_rules, get_shadow_mind_a2_events, get_shadow_mind_history, get_latest_normal_turn_message_ids, get_shadow_mind_event_source_messages, save_io_context_events, get_recent_io_context_events, list_experience_cards, get_experience_card, get_experience_card_source_messages, update_experience_card, get_experience_source_messages, begin_experience_generation_job, fail_experience_generation_job, complete_experience_generation_job, approve_experience_replacement, get_experience_generation_job, claim_experience_auto_batch, finish_experience_auto_batch, get_memories_by_ids_readonly, record_summary_attempt, record_summary_failure, mark_summary_alert_delivered, record_summary_success, get_summary_health_status, record_operational_health_failure, record_operational_health_success, mark_operational_health_alert_delivered, list_operational_health_status, get_latest_io_received_at, save_historical_summary, list_historical_summaries, delete_historical_summary
+from database import init_tables, close_pool, save_message, search_memories, save_memory, get_all_memories_count, get_recent_memories, get_recent_memories_detail, get_all_memories, get_pool, get_all_memories_detail, update_memory, delete_memory, delete_memories_batch, get_gateway_config, set_gateway_config, get_all_gateway_config, get_conversation_messages, get_partition_conversation_messages, get_recent_conversation_messages, get_last_conversation_message_time, get_push_metadata_since, get_session_cache_state, save_session_cache_state, delete_session_cache_state, save_token_usage, ensure_token_usage_table, get_conversations_paginated, delete_conversation, batch_delete_conversations, merge_sessions_to_target, list_all_session_cache_states, export_all_conversations, import_conversations, get_last_user_content, update_last_assistant_message, db_row_to_message, backfill_memory_embeddings, get_pending_memory_embedding_count, search_conversations, update_message_content, rename_session_id, get_fragments_by_date, get_fragments_by_date_range, create_event_memory, deactivate_memories, promote_to_core, merge_memories, check_duplicate_memory, update_memory_with_layer, get_layer_statistics, cleanup_old_fragments, revert_merge, save_shadow_push_decision, save_shadow_mind_state, get_shadow_mind_state, get_recent_drive_events, settle_shadow_mind_rules, get_shadow_mind_a2_events, get_shadow_mind_history, get_latest_normal_turn_message_ids, get_shadow_mind_event_source_messages, save_io_context_events, get_recent_io_context_events, list_experience_cards, get_experience_card, get_experience_card_source_messages, update_experience_card, get_experience_source_messages, begin_experience_generation_job, fail_experience_generation_job, complete_experience_generation_job, approve_experience_replacement, get_experience_generation_job, claim_experience_auto_batch, finish_experience_auto_batch, get_memories_by_ids_readonly, record_summary_attempt, record_summary_failure, mark_summary_alert_delivered, record_summary_success, get_summary_health_status, record_operational_health_failure, record_operational_health_success, mark_operational_health_alert_delivered, list_operational_health_status, get_latest_io_received_at, save_historical_summary, list_historical_summaries, delete_historical_summary
 import database as _db_module  # 用于 /api/settings 热更新 database.py 全局变量
 from experience_cards import (
     REVIEW_STATUSES,
@@ -59,6 +60,18 @@ from memory_inspector import (
     lexical_score,
     make_result,
     matched_terms,
+)
+from tool_chain import trailing_client_tool_chain, trailing_client_user, reconcile_active_tool_results
+from client_system_filter import (
+    filter_client_system_messages,
+    summarize_client_system_messages,
+)
+from continuity_memory import (
+    init_continuity_tables, list_diary_entries, create_diary_entry,
+    update_diary_entry, parse_explicit_dated_summary_sections,
+    import_explicit_summary_sections, list_topic_cards, upsert_topic_card,
+    list_todos, upsert_todo, build_continuity_context, list_versions,
+    restore_version, list_documents, upsert_document, read_document,
 )
 
 # ============================================================
@@ -103,8 +116,31 @@ PORT = int(os.getenv("PORT", "8080"))
 # Dashboard 网页访问由 Cloudflare Access 单独保护，不再支持 URL 参数登录。
 GATEWAY_SECRET = os.getenv("GATEWAY_SECRET", "")
 
-# io 感知数据入口密钥：独立于 Kelivo 使用的 X-Gateway-Key
+# 外部入口分别控制，默认保持现有聊天/推送可用；新实验入口默认关闭。
+CHAT_API_ENABLED = os.getenv("CHAT_API_ENABLED", "true").lower() == "true"
+PUSH_TRIGGER_ENABLED = os.getenv("PUSH_TRIGGER_ENABLED", "true").lower() == "true"
+HEALTH_PUSH_ENABLED = os.getenv("HEALTH_PUSH_ENABLED", "false").lower() == "true"
+STATUS_PUSH_ENABLED = os.getenv("STATUS_PUSH_ENABLED", "false").lower() == "true"
+
+# io 感知数据入口密钥：独立于聊天使用的 X-Gateway-Key
 IO_INGEST_SECRET = os.getenv("IO_INGEST_SECRET", "")
+IO_CONTEXT_INGEST_ENABLED = os.getenv("IO_CONTEXT_INGEST_ENABLED", "true").lower() == "true"
+# 0 = 不限频；>0 = 两批 IO 感知写入之间至少间隔 N 秒
+IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INTERVAL_SECONDS", "0")))
+# IO 入库与“进入聊天”完全分开；聊天注入默认关闭。
+IO_CONTEXT_CHAT_ENABLED = os.getenv("IO_CONTEXT_CHAT_ENABLED", "false").lower() == "true"
+IO_CONTEXT_CHAT_EVERY_ROUNDS = max(1, int(os.getenv("IO_CONTEXT_CHAT_EVERY_ROUNDS", "4")))
+IO_CONTEXT_CHAT_MAX_CHARS = max(200, min(int(os.getenv("IO_CONTEXT_CHAT_MAX_CHARS", "1200")), 4000))
+CONTINUITY_CONTEXT_ENABLED = os.getenv("CONTINUITY_CONTEXT_ENABLED", "false").lower() == "true"
+CONTINUITY_RECENT_DAYS = max(0, min(int(os.getenv("CONTINUITY_RECENT_DAYS", "2")), 30))
+CONTINUITY_MAX_CHARS = max(0, min(int(os.getenv("CONTINUITY_MAX_CHARS", "3500")), 20000))
+CONTINUITY_INCLUDE_TOPICS = os.getenv("CONTINUITY_INCLUDE_TOPICS", "true").lower() == "true"
+CONTINUITY_INCLUDE_TODOS = os.getenv("CONTINUITY_INCLUDE_TODOS", "true").lower() == "true"
+DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "false").lower() == "true"
+CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "false").lower() == "true"
+CONTINUITY_AUTO_POLL_MINUTES = max(5, min(int(os.getenv("CONTINUITY_AUTO_POLL_MINUTES", "60")), 1440))
+CONTINUITY_AUTO_SILENCE_MINUTES = max(10, min(int(os.getenv("CONTINUITY_AUTO_SILENCE_MINUTES", "180")), 1440))
+CONTINUITY_AUTO_BATCH_LIMIT = max(8, min(int(os.getenv("CONTINUITY_AUTO_BATCH_LIMIT", "80")), 300))
 
 # Cloudflare Access：用于 Dashboard 页面和 Dashboard 私有接口
 # CF_ACCESS_TEAM_DOMAIN 示例：https://your-team.cloudflareaccess.com
@@ -143,6 +179,24 @@ CACHE_PARTITION_X = int(os.getenv("CACHE_PARTITION_X", "15"))
 CACHE_SUMMARY_MODEL = os.getenv("CACHE_SUMMARY_MODEL", "anthropic/claude-haiku-4.5")
 CACHE_PARTITION_TRIGGER = os.getenv("CACHE_PARTITION_TRIGGER", "rounds")  # rounds=按轮次 | time=按时间窗口
 CACHE_PARTITION_WINDOW = int(os.getenv("CACHE_PARTITION_WINDOW", "30"))  # 时间窗口（分钟），仅 trigger=time 时生效
+# 旧总开关仅保留为兼容默认值；新版本按内容类别独立控制。
+CLIENT_SYSTEM_PASSTHROUGH = os.getenv("CLIENT_SYSTEM_PASSTHROUGH", "false").lower() == "true"
+CLIENT_BASE_SYSTEM_PASSTHROUGH = os.getenv(
+    "CLIENT_BASE_SYSTEM_PASSTHROUGH",
+    "true" if CLIENT_SYSTEM_PASSTHROUGH else "false",
+).lower() == "true"
+CLIENT_WORLDBOOK_PASSTHROUGH = os.getenv("CLIENT_WORLDBOOK_PASSTHROUGH", "true").lower() == "true"
+CLIENT_ARU_COMPONENTS_PASSTHROUGH = os.getenv(
+    "CLIENT_ARU_COMPONENTS_PASSTHROUGH",
+    "true" if CLIENT_SYSTEM_PASSTHROUGH else "false",
+).lower() == "true"
+CLIENT_SYSTEM_CAPTURE = os.getenv("CLIENT_SYSTEM_CAPTURE", "false").lower() == "true"
+_last_client_system_capture = {
+    "captured_at": None, "count": 0, "chars": 0, "hash": "", "content": ""
+}
+OUTBOUND_DIAGNOSTIC_CAPTURE = os.getenv("OUTBOUND_DIAGNOSTIC_CAPTURE", "true").lower() == "true"
+_outbound_diagnostic_history = []
+_memory_recall_diag_var = contextvars.ContextVar("memory_recall_diag", default={})
 PARTITION_SESSION_ID = os.getenv("PARTITION_SESSION_ID", "")
 
 def get_active_session_id() -> str:
@@ -341,7 +395,33 @@ EXPERIENCE_CARD_AUTO_BATCH_LIMIT = _env_int(
 # Approved-experience chat recall is optional; default is OFF.
 EXPERIENCE_RECALL_ENABLED = os.getenv("EXPERIENCE_RECALL_ENABLED", "false").lower() == "true"
 EXPERIENCE_RECALL_EVERY_ROUNDS = _env_int("EXPERIENCE_RECALL_EVERY_ROUNDS", 4)
-EXPERIENCE_RECALL_MAX_CARDS = _env_int("EXPERIENCE_RECALL_MAX_CARDS", 1)
+EXPERIENCE_RECALL_MAX_CARDS = 1  # One relevant card per successful recall.
+
+# The shared budget activates automatically with the user-facing experience
+# recall toggle. The separate environment flag also permits memory-only testing.
+# Both are false by default, preserving existing memory retrieval.
+SHARED_RECALL_BUDGET_ENABLED = os.getenv("SHARED_RECALL_BUDGET_ENABLED", "false").lower() == "true"
+SHARED_RECALL_MAX_CHARS = max(0, min(_env_int("SHARED_RECALL_MAX_CHARS", 6000), 30000))
+# Optional, literal alias dictionary for proper-noun search. Empty by default.
+MEMORY_QUERY_ALIASES_JSON = os.getenv("MEMORY_QUERY_ALIASES_JSON", "")
+MEMORY_PINNED_ENABLED = os.getenv("MEMORY_PINNED_ENABLED", "false").lower() == "true"
+MEMORY_RERANK_ENABLED = os.getenv("MEMORY_RERANK_ENABLED", "false").lower() == "true"
+MEMORY_DEDUP_ENABLED = os.getenv("MEMORY_DEDUP_ENABLED", "false").lower() == "true"
+MEMORY_RERANK_MODEL = os.getenv("MEMORY_RERANK_MODEL", "").strip()
+# Externally accessible read-only tools require a configured gateway secret.
+MCP_READONLY_ENABLED = os.getenv("MCP_READONLY_ENABLED", "false").lower() == "true"
+# A single concise experience cue may use at most 600 characters and 20% of
+# the common recall budget. The rest remains available to normal memories.
+SHARED_RECALL_CARD_MAX_CHARS = max(
+    0, min(_env_int("SHARED_RECALL_CARD_MAX_CHARS", 600),
+           600, SHARED_RECALL_MAX_CHARS // 5)
+)
+
+def _shared_recall_budget_active() -> bool:
+    """Dashboard experience toggle implies safe one-card shared budgeting."""
+    return bool(SHARED_RECALL_BUDGET_ENABLED or EXPERIENCE_RECALL_ENABLED)
+
+
 
 # 主动推送配置
 PUSH_SECRET = os.getenv("PUSH_SECRET", "")
@@ -477,9 +557,11 @@ async def lifespan(app: FastAPI):
     """应用启动时初始化数据库，关闭时断开连接"""
     global PARTITION_SESSION_ID
     experience_auto_task = None
+    continuity_auto_task = None
     if MEMORY_ENABLED:
         try:
             await init_tables()
+            await init_continuity_tables()
             await ensure_token_usage_table()
             count = await get_all_memories_count()
             print(f"✅ 记忆系统已启动，当前记忆数量：{count}")
@@ -496,12 +578,51 @@ async def lifespan(app: FastAPI):
                         "MEMORY_API_THINKING": str,
                         "MEMORY_ENABLED": lambda v: _parse_bool(v),
                         "MAX_MEMORIES_INJECT": int, "MEMORY_EXTRACT_INTERVAL": int,
+                        "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
+                        "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(1, int(v)),
+                        "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(1, int(v)),
+                        "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 500)),
+                        "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
+                        "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
+                        "MEMORY_QUERY_ALIASES_JSON": str,
+                        "MEMORY_RERANK_MODEL": str,
+                        "MEMORY_PINNED_ENABLED": lambda v: _parse_bool(v),
+                        "SHARED_RECALL_BUDGET_ENABLED": lambda v: _parse_bool(v),
+                        "SHARED_RECALL_MAX_CHARS": lambda v: max(0, min(int(v), 30000)),
+                        "SHARED_RECALL_CARD_MAX_CHARS": lambda v: max(0, min(int(v), 600)),
+                        "MCP_READONLY_ENABLED": lambda v: _parse_bool(v),
                         "EXPERIENCE_RECALL_ENABLED": lambda v: _parse_bool(v),
                         "EXPERIENCE_RECALL_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
-                        "EXPERIENCE_RECALL_MAX_CARDS": lambda v: max(1, min(int(v), 2)),
+                        "EXPERIENCE_RECALL_MAX_CARDS": lambda v: 1,
                         "CACHE_PARTITION_ENABLED": lambda v: _parse_bool(v),
                         "CACHE_PARTITION_X": int, "CACHE_PARTITION_TRIGGER": str,
                         "CACHE_PARTITION_WINDOW": int, "CACHE_SUMMARY_MODEL": str,
+                        "CLIENT_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+                        "CLIENT_BASE_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+                        "CLIENT_WORLDBOOK_PASSTHROUGH": lambda v: _parse_bool(v),
+                        "CLIENT_ARU_COMPONENTS_PASSTHROUGH": lambda v: _parse_bool(v),
+                        "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
+                        "CHAT_API_ENABLED": lambda v: _parse_bool(v),
+                        "PUSH_TRIGGER_ENABLED": lambda v: _parse_bool(v),
+                        "HEALTH_PUSH_ENABLED": lambda v: _parse_bool(v),
+                        "STATUS_PUSH_ENABLED": lambda v: _parse_bool(v),
+                        "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
+                        "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: max(0, int(v)),
+                        "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
+                        "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
+                        "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
+                        "CONTINUITY_CONTEXT_ENABLED": lambda v: _parse_bool(v),
+                        "CONTINUITY_RECENT_DAYS": lambda v: max(0, min(int(v), 30)),
+                        "CONTINUITY_MAX_CHARS": lambda v: max(0, min(int(v), 20000)),
+                        "CONTINUITY_INCLUDE_TOPICS": lambda v: _parse_bool(v),
+                        "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
+                        "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
+                        "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
+                        "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(5, min(int(v), 1440)),
+                        "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+                        "CONTINUITY_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 300)),
+                        "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
+                        "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
                         "SUMMARY_API_BASE_URL": str, "SUMMARY_API_KEY": str,
                         "CACHE_SUMMARY_BUDGET_CHARS": int, "SUMMARY_KEEP_RECENT": int,
                         "FORCE_STREAM": lambda v: _parse_bool(v),
@@ -551,14 +672,13 @@ async def lifespan(app: FastAPI):
                     await set_gateway_config("partition_session_id", PARTITION_SESSION_ID)
                     print(f"🔗 活跃对话线(ENV→DB): {PARTITION_SESSION_ID}")
                 print(f"🔒 分区缓存已启用: X={CACHE_PARTITION_X}, 摘要模型={CACHE_SUMMARY_MODEL}")
-            if EXPERIENCE_CARD_AUTO_GENERATE:
-                experience_auto_task = asyncio.create_task(_experience_card_auto_loop())
-                print(
-                    "[experience-auto] enabled "
-                    f"silence_minutes={EXPERIENCE_CARD_AUTO_SILENCE_MINUTES}"
-                )
-            else:
-                print("[experience-auto] disabled")
+            experience_auto_task = asyncio.create_task(_experience_card_auto_loop())
+            continuity_auto_task = asyncio.create_task(_continuity_auto_loop())
+            print(
+                "[experience-auto] "
+                + ("enabled" if EXPERIENCE_CARD_AUTO_GENERATE else "disabled")
+                + f" silence_minutes={EXPERIENCE_CARD_AUTO_SILENCE_MINUTES}"
+            )
         except Exception as e:
             print(f"⚠️  数据库初始化失败: {e}")
             print("⚠️  记忆系统将不可用，但网关仍可正常转发")
@@ -571,6 +691,12 @@ async def lifespan(app: FastAPI):
         experience_auto_task.cancel()
         try:
             await experience_auto_task
+        except asyncio.CancelledError:
+            pass
+    if continuity_auto_task:
+        continuity_auto_task.cancel()
+        try:
+            await continuity_auto_task
         except asyncio.CancelledError:
             pass
     if MEMORY_ENABLED:
@@ -711,17 +837,120 @@ async def gateway_auth_middleware(request: Request, call_next):
 # 记忆注入
 # ============================================================
 
-async def build_system_prompt_with_memories(user_message: str) -> str:
+def _memory_query_with_aliases(query: str) -> str:
+    if not MEMORY_QUERY_ALIASES_JSON:
+        return query
+    from memory_recall_extensions import expand_query_terms
+    return expand_query_terms(query, MEMORY_QUERY_ALIASES_JSON)
+
+
+async def _deduplicate_verified_memory_candidates(records):
+    """Opt-in conservative dedup: same verified session and source/text evidence."""
+    if not MEMORY_DEDUP_ENABLED or not records:
+        return records
+    try:
+        from recall_selection import select_recall_items
+        rows = [dict(record) for record in records]
+        ids = [row.get("id") for row in rows if type(row.get("id")) is int]
+        sources = await _db_module.get_memory_source_info(ids)
+        candidates = []
+        for row in rows:
+            metadata = sources.get(row.get("id"), {})
+            candidate = dict(row)
+            session = metadata.get("source_session") or ""
+            # Unknown sessions must not be treated as the same historical event.
+            candidate["source_session"] = session or "unknown-memory-" + str(row.get("id"))
+            candidate["source_message_ids"] = metadata.get("source_message_ids") or []
+            candidate["is_active"] = True
+            candidates.append(candidate)
+        selected = select_recall_items(
+            candidates, [], max_items=len(candidates),
+            max_chars=sum(len(str(c.get("content") or "")) for c in candidates) + 1,
+        )
+        chosen_ids = {item["id"] for item in selected}
+        return [row for row in records if row.get("id") in chosen_ids]
+    except Exception as exc:
+        print(f"[memory-dedup] fallback {type(exc).__name__}", flush=True)
+        return records
+
+
+async def _rerank_memory_candidates(user_message: str, records):
+    """Optional paid rerank, with strict fallback on errors or unavailable model."""
+    if not MEMORY_RERANK_ENABLED or not MEMORY_RERANK_MODEL:
+        return records
+    from recall_rerank import rerank
+    try:
+        candidates = [dict(record) for record in records[:20]]
+        if not candidates:
+            return records
+        ranked = await rerank(MEMORY_RERANK_MODEL, user_message[:500], candidates, "memory")
+        if ranked is None:
+            return records  # Provider unavailable: never lose existing retrieval.
+        return ranked  # Valid no-match is intentionally an empty selection.
+    except Exception as exc:
+        print(f"[memory-rerank] fallback {type(exc).__name__}", flush=True)
+        return records
+
+
+async def _read_pinned_memory_text(max_chars: int | None) -> str:
+    """Pinned memory is optional, bounded, and only ever reads active user pins."""
+    if not MEMORY_PINNED_ENABLED:
+        return "", []
+    from memory_recall_extensions import pinned_lines
+    try:
+        rows = await _db_module.get_pinned_memories(limit=4)
+        cap = min(900, max_chars) if max_chars is not None else 900
+        return pinned_lines(rows, max_chars=cap, return_ids=True)
+    except Exception as exc:
+        print(f"[pinned-memory] skipped {type(exc).__name__}", flush=True)
+        return "", []
+
+
+def _join_pinned_memory(pinned: str, normal: str, max_chars: int | None):
+    if not pinned:
+        return normal
+    if not normal:
+        return pinned
+    combined = pinned + "\n\n" + normal
+    if max_chars is not None and len(combined) > max_chars:
+        return pinned
+    return combined
+
+
+async def build_system_prompt_with_memories(user_message: str, max_chars: int | None = None) -> str:
     """构建记忆数据块（不含人设，由调用方追加到人设末尾）"""
     if not MEMORY_ENABLED or not MEMORY_EXTRACT_ENABLED:
         return ""
-    if MAX_MEMORIES_INJECT <= 0:
+    if MAX_MEMORIES_INJECT <= 0 and not MEMORY_PINNED_ENABLED:
         return ""
 
     try:
-        memories = await search_memories(user_message, limit=MAX_MEMORIES_INJECT)
+        pinned, pinned_ids = await _read_pinned_memory_text(max_chars)
+        remaining = max(0, max_chars - len(pinned) - (2 if pinned else 0)) if max_chars is not None else None
+        memories = await search_memories(
+            _memory_query_with_aliases(user_message), limit=MAX_MEMORIES_INJECT,
+        ) if MAX_MEMORIES_INJECT > 0 else []
+        raw_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+        dedup_ids = list(raw_ids)
+        if memories:
+            memories = await _deduplicate_verified_memory_candidates(memories)
+            dedup_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+            memories = await _rerank_memory_candidates(user_message, memories)
+            if pinned_ids:
+                memories = [mem for mem in memories if mem.get("id") not in pinned_ids]
+        selected_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+        _memory_recall_diag_var.set({
+            "raw_candidate_ids": raw_ids,
+            "after_dedup_ids": dedup_ids,
+            "selected_ids": selected_ids,
+            "pinned_ids": list(pinned_ids),
+            "dedup_enabled": MEMORY_DEDUP_ENABLED,
+            "rerank_enabled": MEMORY_RERANK_ENABLED,
+            "alias_enabled": bool(MEMORY_QUERY_ALIASES_JSON),
+            "max_chars": max_chars,
+        })
         if not memories:
-            return ""
+            return pinned
 
         memory_lines = []
         for mem in memories:
@@ -735,10 +964,13 @@ async def build_system_prompt_with_memories(user_message: str) -> str:
                 except:
                     date_str = f"[{str(mem['created_at'])[:10]}] "
             memory_lines.append(f"- {date_str}{mem['content']}")
+        if max_chars is not None:
+            from recall_budget import fit_memory_entries
+            return _join_pinned_memory(pinned, fit_memory_entries(memory_lines, remaining), max_chars)
         memory_text = "\n".join(memory_lines)
 
         print(f"📚 注入了 {len(memories)} 条相关记忆")
-        return f"<脑海中浮现的既往事实>\n{memory_text}\n</脑海中浮现的既往事实>"
+        return _join_pinned_memory(pinned, f"<脑海中浮现的既往事实>\n{memory_text}\n</脑海中浮现的既往事实>", max_chars)
 
     except Exception as e:
         print(f"⚠️  记忆检索失败: {e}")
@@ -821,6 +1053,65 @@ def _first_reported(*values):
         if value != "not_reported":
             return value
     return "not_reported"
+
+
+def _diagnostic_content_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            str(item.get("text") or "")
+            for item in content
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+    if content is None:
+        return ""
+    return str(content)
+
+
+def _capture_outbound_diagnostic(request: Request, body: dict, cache_diag: dict,
+                                 client_system_segments: dict | None = None) -> None:
+    """Capture final provider-bound structure without image/base64 payloads."""
+    if not OUTBOUND_DIAGNOSTIC_CAPTURE:
+        return
+    messages = body.get("messages") or []
+    rows = []
+    for index, message in enumerate(messages):
+        text = _diagnostic_content_text(message.get("content"))
+        rows.append({
+            "index": index,
+            "role": message.get("role"),
+            "chars": len(text),
+            "head": text[:220],
+            "has_tool_calls": bool(message.get("tool_calls")),
+            "tool_call_id": bool(message.get("tool_call_id")),
+            "multimodal": _multimodal_diag(message.get("content")),
+        })
+    params = {}
+    for key in (
+        "model", "temperature", "top_p", "max_tokens", "max_completion_tokens",
+        "frequency_penalty", "presence_penalty", "reasoning_effort", "seed",
+        "stop", "stream",
+    ):
+        if key in body:
+            params[key] = body.get(key)
+    item = {
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "user_agent": request.headers.get("user-agent", ""),
+        "client_name": request.headers.get("x-client-name", ""),
+        "incoming_system_segments": client_system_segments or {},
+        "generation_params": params,
+        "cache": dict(cache_diag or {}),
+        "memory_recall": dict(_memory_recall_diag_var.get() or {}),
+        "messages": rows,
+        "message_count": len(rows),
+        "current_user_index": max(
+            (row["index"] for row in rows if row["role"] == "user"), default=None
+        ),
+    }
+    _outbound_diagnostic_history.append(item)
+    if len(_outbound_diagnostic_history) > 12:
+        del _outbound_diagnostic_history[:-12]
 
 
 def _log_cache_build_diag(diag: dict):
@@ -1641,6 +1932,21 @@ def _apply_breakpoint(msg: dict) -> bool:
     return False
 
 
+async def build_continuity_context_text() -> str:
+    if not CONTINUITY_CONTEXT_ENABLED:
+        return ""
+    try:
+        return await build_continuity_context(
+            recent_days=CONTINUITY_RECENT_DAYS,
+            max_chars=CONTINUITY_MAX_CHARS,
+            include_topics=CONTINUITY_INCLUDE_TOPICS,
+            include_todos=CONTINUITY_INCLUDE_TODOS,
+        )
+    except Exception as exc:
+        print(f"[continuity-context] skipped {type(exc).__name__}", flush=True)
+        return ""
+
+
 async def build_partitioned_messages(
     session_id: str,
     all_messages: list,
@@ -1878,6 +2184,13 @@ async def build_partitioned_messages(
             rotation_count = 0
         if committed and not rotation_failed:
             await _record_summary_success_safe(session_id)
+            if DIARY_AUTO_SYNC_SUMMARY_ENABLED:
+                try:
+                    await import_explicit_summary_sections(
+                        session_id, summary_parts, generator_model=CACHE_SUMMARY_MODEL,
+                    )
+                except Exception as diary_error:
+                    print(f"[diary-sync] skipped {type(diary_error).__name__}", flush=True)
         summary_total = sum(len(p) for p in summary_parts)
         print(f"🔄 轮转完成(共{rotation_count}次): 摘要{len(summary_parts)}段/{summary_total}字, A区{len(a_msgs)}条, B区{len(b_msgs)}条")
         if cache_diag is not None:
@@ -1918,15 +2231,11 @@ async def build_partitioned_messages(
             for previous in _compact_historical_tool_round(context_round):
                 result.append(previous)
 
-    # A区：剥离tool消息和tool_calls，只保留有文本的user/assistant（节省上下文）
+    # A区同样按“轮”处理工具历史：已完成的旧工具轮压缩，
+    # 但当前仍以tool结尾的活跃调用链必须完整保留，不能因摘要暂停落入A区就被剥掉。
     cleaned_a = []
-    for msg in a_msgs:
-        if msg.get('role') == 'tool':
-            continue
-        m = {k: v for k, v in msg.items() if k not in ('created_at', 'tool_calls', '_history_id')}
-        if m.get('role') == 'assistant' and not (m.get('content') or '').strip():
-            continue
-        cleaned_a.append(m)
+    for rnd in a_round_groups:
+        cleaned_a.extend(_compact_historical_tool_round(rnd))
     
     # A区：从末尾往前找第一条非tool消息打BP
     for j in range(len(cleaned_a) - 1, -1, -1):
@@ -1951,20 +2260,51 @@ async def build_partitioned_messages(
     
     if current_user_msg:
         parts = [build_time_injection()]
+        continuity_text = await build_continuity_context_text() if user_message else ""
+        if continuity_text:
+            parts.append(continuity_text)
+        io_text = await build_io_context_text(session_id) if user_message else ""
+        if io_text:
+            parts.append(io_text)
         
-        if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
-            mem_text = await build_memory_text(user_message)
+        mem_text = ""
+        experience_text = ""
+        if _shared_recall_budget_active():
+            # Retrieve cards first: their size determines the remaining budget.
+            # The memory search still returns individually ranked records.
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, session_id)
+            remaining = max(0, SHARED_RECALL_MAX_CHARS - len(experience_text)
+                            - (2 if experience_text else 0))
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                mem_text = await build_memory_text(user_message, max_chars=remaining)
+            from recall_budget import combine_recall_blocks
+            combined = combine_recall_blocks(
+                mem_text, experience_text, max_chars=SHARED_RECALL_MAX_CHARS,
+            )
+            if combined:
+                parts.append(combined)
+        else:
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                mem_text = await build_memory_text(user_message)
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, session_id)
             if mem_text:
                 parts.append(mem_text)
-        if EXPERIENCE_RECALL_ENABLED and user_message:
-            experience_text = await build_experience_recall(user_message, session_id)
             if experience_text:
                 parts.append(experience_text)
+        if cache_diag is not None:
+            cache_diag["continuity_chars"] = len(continuity_text)
+            cache_diag["io_chars"] = len(io_text)
+            cache_diag["memory_chars"] = len(mem_text)
+            cache_diag["experience_chars"] = len(experience_text)
+            cache_diag["current_user_original_chars"] = len(user_message or "")
         
         result.append({
             "role": "user",
             "content": _build_injected_user_content(current_user_msg.get('content'), parts),
         })
+    
     
     bp_count = 1 + (1 if summary_parts else 0) + (1 if cleaned_a else 0) + (1 if b_msgs else 0)
     summary_total = sum(len(p) for p in summary_parts)
@@ -2012,20 +2352,52 @@ async def _build_basic_cached(
     
     if current_user_msg:
         parts = [build_time_injection()]
+        continuity_text = await build_continuity_context_text() if user_message else ""
+        if continuity_text:
+            parts.append(continuity_text)
+        io_text = await build_io_context_text(get_active_session_id()) if user_message else ""
+        if io_text:
+            parts.append(io_text)
         
-        if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
-            mem_text = await build_memory_text(user_message)
+        mem_text = ""
+        experience_text = ""
+        if _shared_recall_budget_active():
+            # Retrieve cards first: their size determines the remaining budget.
+            # The memory search still returns individually ranked records.
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, get_active_session_id())
+            remaining = max(0, SHARED_RECALL_MAX_CHARS - len(experience_text)
+                            - (2 if experience_text else 0))
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                mem_text = await build_memory_text(user_message, max_chars=remaining)
+            from recall_budget import combine_recall_blocks
+            combined = combine_recall_blocks(
+                mem_text, experience_text, max_chars=SHARED_RECALL_MAX_CHARS,
+            )
+            if combined:
+                parts.append(combined)
+        else:
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                mem_text = await build_memory_text(user_message)
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, get_active_session_id())
             if mem_text:
                 parts.append(mem_text)
-        if EXPERIENCE_RECALL_ENABLED and user_message:
-            experience_text = await build_experience_recall(user_message, get_active_session_id())
             if experience_text:
                 parts.append(experience_text)
+        
+        if cache_diag is not None:
+            cache_diag["continuity_chars"] = len(continuity_text)
+            cache_diag["io_chars"] = len(io_text)
+            cache_diag["memory_chars"] = len(mem_text)
+            cache_diag["experience_chars"] = len(experience_text)
+            cache_diag["current_user_original_chars"] = len(user_message or "")
         
         result.append({
             "role": "user",
             "content": _build_injected_user_content(current_user_msg.get('content'), parts),
         })
+    
     
     bp_count = 1 + (1 if history else 0)
     print(f"🔒 基础缓存(降级): BP×{bp_count} | 历史{len(history)}条 | 总{len(result)}条messages")
@@ -2049,25 +2421,52 @@ async def build_experience_recall(user_message: str, session_id: str) -> str:
     """Only approved visible cards, exact cues, with persistent anti-repeat state."""
     if not EXPERIENCE_RECALL_ENABLED or not user_message or not session_id:
         return ""
+    if _shared_recall_budget_active() and SHARED_RECALL_CARD_MAX_CHARS < 80:
+        return ""  # Budget too small for a meaningful, properly labelled cue.
     try:
         from database import retrieve_experience_recall
         return await retrieve_experience_recall(
             session_id, user_message,
-            EXPERIENCE_RECALL_EVERY_ROUNDS, EXPERIENCE_RECALL_MAX_CARDS,
+            EXPERIENCE_RECALL_EVERY_ROUNDS,
+            1,
+            max_chars=SHARED_RECALL_CARD_MAX_CHARS if _shared_recall_budget_active() else None,
         )
     except Exception as exc:
         print(f"[experience-recall] skipped: {type(exc).__name__}", flush=True)
         return ""
 
 
-async def build_memory_text(user_message: str) -> str:
+async def build_memory_text(user_message: str, max_chars: int | None = None) -> str:
     """搜索记忆并格式化为注入文本（分区缓存模式用）"""
-    if MAX_MEMORIES_INJECT <= 0:
+    if MAX_MEMORIES_INJECT <= 0 and not MEMORY_PINNED_ENABLED:
         return ""
     try:
-        memories = await search_memories(user_message, limit=MAX_MEMORIES_INJECT)
+        pinned, pinned_ids = await _read_pinned_memory_text(max_chars)
+        remaining = max(0, max_chars - len(pinned) - (2 if pinned else 0)) if max_chars is not None else None
+        memories = await search_memories(
+            _memory_query_with_aliases(user_message), limit=MAX_MEMORIES_INJECT,
+        ) if MAX_MEMORIES_INJECT > 0 else []
+        raw_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+        dedup_ids = list(raw_ids)
+        if memories:
+            memories = await _deduplicate_verified_memory_candidates(memories)
+            dedup_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+            memories = await _rerank_memory_candidates(user_message, memories)
+            if pinned_ids:
+                memories = [mem for mem in memories if mem.get("id") not in pinned_ids]
+        selected_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+        _memory_recall_diag_var.set({
+            "raw_candidate_ids": raw_ids,
+            "after_dedup_ids": dedup_ids,
+            "selected_ids": selected_ids,
+            "pinned_ids": list(pinned_ids),
+            "dedup_enabled": MEMORY_DEDUP_ENABLED,
+            "rerank_enabled": MEMORY_RERANK_ENABLED,
+            "alias_enabled": bool(MEMORY_QUERY_ALIASES_JSON),
+            "max_chars": max_chars,
+        })
         if not memories:
-            return ""
+            return pinned
         
         memory_lines = []
         for mem in memories:
@@ -2081,9 +2480,13 @@ async def build_memory_text(user_message: str) -> str:
                 except:
                     date_str = f"[{str(mem['created_at'])[:10]}] "
             memory_lines.append(f"- {date_str}{mem['content']}")
-        
+        if max_chars is not None:
+            from recall_budget import fit_memory_entries
+            return _join_pinned_memory(pinned, fit_memory_entries(memory_lines, remaining), max_chars)
+
         print(f"📚 注入了 {len(memories)} 条相关记忆")
-        return "<脑海中浮现的既往事实>\n" + "\n".join(memory_lines) + "\n</脑海中浮现的既往事实>"
+        normal = "<脑海中浮现的既往事实>\n" + "\n".join(memory_lines) + "\n</脑海中浮现的既往事实>"
+        return _join_pinned_memory(pinned, normal, max_chars)
     except Exception as e:
         print(f"⚠️ 记忆检索失败: {e}")
         return ""
@@ -3768,6 +4171,48 @@ def _format_io_chat_preview(event_type: str, payload: dict, timezone_name: str =
             _io_add_part(parts, f"静息心率：{_io_text_value(resting_heart, 32)}")
         if blood != "":
             _io_add_part(parts, f"血氧：{_io_text_value(blood, 32)}")
+    elif event_type in ("calendar.next", "calendar.current", "calendar.events"):
+        title = payload.get("title") or payload.get("summary") or payload.get("name") or ""
+        start = payload.get("start") or payload.get("start_time") or payload.get("starts_at") or ""
+        end = payload.get("end") or payload.get("end_time") or payload.get("ends_at") or ""
+        location = payload.get("location") or payload.get("place") or ""
+        count = payload.get("count") or payload.get("event_count")
+        if title:
+            _io_add_part(parts, f"日历：{_io_text_value(title, 100)}")
+        if start:
+            _io_add_part(parts, f"开始：{_io_text_value(start, 48)}")
+        if end:
+            _io_add_part(parts, f"结束：{_io_text_value(end, 48)}")
+        if location:
+            _io_add_part(parts, f"地点：{_io_text_value(location, 100)}")
+        if count not in (None, "") and not title:
+            _io_add_part(parts, f"近期日程：{_io_text_value(count, 24)}项")
+    elif event_type in ("app.usage", "screen_time", "device.app_usage"):
+        app_name = payload.get("app") or payload.get("app_name") or payload.get("name") or ""
+        minutes = payload.get("minutes") or payload.get("duration_minutes") or payload.get("duration_min")
+        hours = payload.get("hours") or payload.get("duration_hours")
+        category = payload.get("category") or ""
+        if app_name:
+            _io_add_part(parts, f"App：{_io_text_value(app_name, 80)}")
+        if minutes not in (None, ""):
+            _io_add_part(parts, f"使用：{_io_text_value(minutes, 24)}分钟")
+        elif hours not in (None, ""):
+            _io_add_part(parts, f"使用：{_io_text_value(hours, 24)}小时")
+        if category:
+            _io_add_part(parts, f"类别：{_io_text_value(category, 48)}")
+    elif event_type in ("health.cycle", "health.menstrual_cycle", "health.period"):
+        phase = payload.get("phase") or payload.get("cycle_phase") or payload.get("status") or ""
+        day = payload.get("cycle_day") or payload.get("day")
+        period_start = payload.get("period_start") or payload.get("start_date") or ""
+        predicted = payload.get("predicted_period") or payload.get("predicted_start") or ""
+        if phase:
+            _io_add_part(parts, f"周期状态：{_io_text_value(phase, 48)}")
+        if day not in (None, ""):
+            _io_add_part(parts, f"周期第{_io_text_value(day, 16)}天")
+        if period_start:
+            _io_add_part(parts, f"本次开始：{_io_text_value(period_start, 32)}")
+        if predicted:
+            _io_add_part(parts, f"预计下次：{_io_text_value(predicted, 32)}")
     elif event_type == "device.battery":
         level = payload.get("level") or payload.get("battery_level") or payload.get("value") or ""
         charging = payload.get("charging")
@@ -3783,6 +4228,86 @@ def _format_io_chat_preview(event_type: str, payload: dict, timezone_name: str =
             return "已接收该类感知事件，但本次字段为空，暂时没有可用于聊天的有效数值。"
         return "已接收该类感知事件，但这些字段暂时没有转换成聊天预览。"
     return "；".join(parts)
+
+
+async def build_io_context_text(session_id: str) -> str:
+    """Build a bounded, opt-in latest-state block from IO events.
+
+    Ingest and chat injection are intentionally independent. The block is
+    injected only every configured number of user rounds and only after at
+    least one usable IO preview exists.
+    """
+    if not IO_CONTEXT_CHAT_ENABLED or not session_id:
+        return ""
+    try:
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            user_count = await conn.fetchval(
+                "SELECT COUNT(*) FROM conversations WHERE session_id=$1 AND role='user'",
+                session_id,
+            )
+        round_no = int(user_count or 0) + 1
+        key = "io_context_chat_last_round:" + session_id
+        previous_raw = await get_gateway_config(key, "0")
+        try:
+            previous_round = int(previous_raw or 0)
+        except (TypeError, ValueError):
+            previous_round = 0
+        if previous_round and round_no - previous_round < IO_CONTEXT_CHAT_EVERY_ROUNDS:
+            return ""
+
+        rows = await get_recent_io_context_events(24)
+        seen_types = set()
+        lines = []
+        for raw in rows:
+            row = dict(raw)
+            event_type = str(row.get("event_type") or "").strip()
+            if not event_type or event_type in seen_types:
+                continue
+            payload = _io_payload_value(row.get("payload"))
+            preview = _format_io_chat_preview(event_type, payload, row.get("timezone") or "")
+            if not preview:
+                continue
+            seen_types.add(event_type)
+            observed = row.get("observed_at")
+            observed_label = ""
+            if observed:
+                try:
+                    dt = observed if isinstance(observed, datetime) else datetime.fromisoformat(str(observed).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    local = dt.astimezone(timezone(timedelta(hours=TIMEZONE_HOURS)))
+                    observed_label = local.strftime("%m-%d %H:%M") + " "
+                except Exception:
+                    observed_label = ""
+            lines.append(f"- {observed_label}{preview}")
+            if len(lines) >= 8:
+                break
+        if not lines:
+            return ""
+
+        head = (
+            "<当前生活感知>\n"
+            "以下是设备/环境最近上报的状态，只作为当下背景线索；"
+            "用户本轮明确说的话优先，旧数据不能覆盖当前事实。\n"
+        )
+        tail = "\n</当前生活感知>"
+        selected = []
+        used = len(head) + len(tail)
+        for line in lines:
+            extra = len(line) + (1 if selected else 0)
+            if used + extra > IO_CONTEXT_CHAT_MAX_CHARS:
+                continue
+            selected.append(line)
+            used += extra
+        if not selected:
+            return ""
+        text = head + "\n".join(selected) + tail
+        await set_gateway_config(key, str(round_no))
+        return text
+    except Exception as exc:
+        print(f"[io-chat] skipped {type(exc).__name__}", flush=True)
+        return ""
 
 
 def _format_io_payload_details(payload: dict) -> list[dict]:
@@ -4406,6 +4931,8 @@ async def process_memories_background(session_id: str, user_msg: str, assistant_
 
 @app.post("/api/push/trigger")
 async def api_push_trigger(request: Request):
+    if not PUSH_TRIGGER_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "push_trigger_disabled"})
     """外部cron触发主动推送：独立密钥保护，不复用GATEWAY_SECRET"""
     no_store_headers = {"Cache-Control": "no-store"}
     session_id = ""
@@ -4611,6 +5138,22 @@ def _io_event_type_summary(events: list) -> str:
 @app.post("/v1/io/context/events")
 async def io_context_events(request: Request):
     """io 感知事件入口：只写入设备/环境数据，不调用模型、不写 conversations。"""
+    if not IO_CONTEXT_INGEST_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "io_context_ingest_disabled"})
+
+    if IO_CONTEXT_INGEST_INTERVAL_SECONDS > 0:
+        latest_received = await get_latest_io_received_at()
+        if latest_received is not None:
+            now_utc = datetime.now(timezone.utc)
+            if latest_received.tzinfo is None:
+                latest_received = latest_received.replace(tzinfo=timezone.utc)
+            elapsed = (now_utc - latest_received.astimezone(timezone.utc)).total_seconds()
+            if elapsed < IO_CONTEXT_INGEST_INTERVAL_SECONDS:
+                return {
+                    "status": "skipped",
+                    "reason": "io_context_interval",
+                    "retry_after_seconds": max(1, int(IO_CONTEXT_INGEST_INTERVAL_SECONDS - elapsed)),
+                }
     try:
         body = await request.json()
     except Exception:
@@ -4669,6 +5212,8 @@ async def io_context_events(request: Request):
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     """核心转发接口"""
+    if not CHAT_API_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "chat_api_disabled"})
     if not API_KEY:
         return JSONResponse(
             status_code=500,
@@ -4677,6 +5222,32 @@ async def chat_completions(request: Request):
     
     body = await request.json()
     messages = body.get("messages", [])
+
+    # ---------- 客户端system诊断（可只捕获、不注入） ----------
+    raw_client_system_msgs = [m for m in messages if m.get("role") == "system"]
+    client_system_segments = summarize_client_system_messages(raw_client_system_msgs)
+    if CLIENT_SYSTEM_CAPTURE and raw_client_system_msgs:
+        parts = []
+        for m in raw_client_system_msgs:
+            value = m.get("content")
+            if isinstance(value, list):
+                value = "\n".join(
+                    item.get("text", "")
+                    for item in value
+                    if isinstance(item, dict) and item.get("type") == "text"
+                )
+            if value is not None:
+                parts.append(str(value))
+        captured = "\n\n".join(p for p in parts if p)
+        global _last_client_system_capture
+        _last_client_system_capture = {
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "count": len(raw_client_system_msgs),
+            "chars": len(captured),
+            "hash": _short_hash_text(captured),
+            "content": captured,
+            "segments": client_system_segments,
+        }
     
     # ---------- 检测是否应跳过对话存储 ----------
     # 客户端通过header显式声明（如标题生成等辅助请求）
@@ -4736,84 +5307,113 @@ async def chat_completions(request: Request):
             session_id = active_sid
         cache_diag["session_hash"] = _short_hash_text(session_id)
         
-        # 从DB读取历史
+        # 从DB读取历史。已有摘要时只读取checkpoint之后的正文；
+        # 旧摘要尚无可靠checkpoint时只读最近X个user轮，避免每次把整条会话拉出数据库。
         try:
-            db_history = await get_conversation_messages(session_id, limit=None)
+            partition_state = await get_session_cache_state(session_id)
+            partition_summary_exists = bool(partition_state.get("summary_parts"))
+            partition_checkpoint = partition_state.get("summary_checkpoint_user_id")
+            if partition_summary_exists:
+                db_history = await get_partition_conversation_messages(
+                    session_id,
+                    partition_checkpoint,
+                    CACHE_PARTITION_X,
+                )
+                history_read_mode = (
+                    "after_checkpoint"
+                    if partition_checkpoint is not None
+                    else "legacy_recent_rounds"
+                )
+            else:
+                # 新会话在第一次摘要前历史天然很短；保留完整读取以维持原有basic-cache语义。
+                db_history = await get_conversation_messages(session_id, limit=None)
+                history_read_mode = "pre_summary_full"
             db_msgs = []
             for m in (db_history or []):
                 msg = db_row_to_message(m)
                 msg['created_at'] = m.get('created_at')  # 保留时间戳供分区时间窗口判断
                 msg['_history_id'] = m.get('id')  # 内部定位摘要边界，发送上游前剥离
                 db_msgs.append(msg)
+            cache_diag["history_read_mode"] = history_read_mode
+            cache_diag["db_history_rows"] = len(db_msgs)
         except Exception as e:
             print(f"[warning] 分区模式读取历史失败: {e}")
             db_msgs = []
+            cache_diag["history_read_mode"] = "error"
+            cache_diag["db_history_rows"] = 0
         
-        # 提取客户端新消息（非system），可能是user、tool、或带tool_calls的assistant
+        # Aru 会把客户端基础提示、World lore、组件说明合并进同一条 role=system。
+        # 这里按类别拆分后独立决定是否进入上游，避免“关客户端提示”误伤世界书。
+        client_system_msgs = filter_client_system_messages(
+            messages,
+            allow_base=CLIENT_BASE_SYSTEM_PASSTHROUGH,
+            allow_world_lore=CLIENT_WORLDBOOK_PASSTHROUGH,
+            allow_aru_components=CLIENT_ARU_COMPONENTS_PASSTHROUGH,
+        )
+        # 非system消息后续按DB状态去重。
         client_new_msgs = [m for m in messages if m.get("role") != "system"]
-        # 分区模式下，assistant消息来自上一轮response（DB里已存），过滤掉避免重复
+        # 只把请求尾部连续的 assistant(tool_calls)->tool... 识别为“当前工具链”。
+        # 客户端每轮可能携带整段旧历史，不能因为旧assistant仍在请求中就把旧tool误当新结果。
+        trailing_client_assistant, trailing_client_tools = trailing_client_tool_chain(messages)
+        # 普通assistant仍由DB恢复，避免重复。
         client_new_msgs = [m for m in client_new_msgs if m.get("role") != "assistant"]
-        # 分区模式下DB已有完整历史，客户端发来的旧user是冗余的，只保留最后一条
+        # 只有请求本身以user结尾时，这一条才是“当前新user”。
+        # 工具续跑请求通常以tool结尾；其中携带的旧user已经在DB里，不能再挪到tool后面。
+        current_client_user = trailing_client_user(messages)
         user_msgs = [m for m in client_new_msgs if m.get("role") == "user"]
-        if len(user_msgs) > 1:
-            last_user = user_msgs[-1]
+        if user_msgs:
             client_new_msgs = [m for m in client_new_msgs if m.get("role") != "user"]
-            client_new_msgs.append(last_user)
-            print(f"🔧 去重: 过滤{len(user_msgs)-1}条冗余user，保留最后1条")
-        # 工具结果轮次处理：基于DB状态 + 当前轮次tool_call_id精确判断
-        client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
-        if client_tools:
-            # 判断DB是否处于"等待tool结果"状态（最后一条是assistant(tool_calls)）
-            db_last = db_msgs[-1] if db_msgs else None
-            db_expecting_tool = (db_last and db_last.get("role") == "assistant" and db_last.get("tool_calls"))
-            
-            if not db_expecting_tool:
-                # DB不在等待tool结果 → 客户端的所有tool都是历史残留（含手动删除后的幽灵）
-                stale_ids = [m.get('tool_call_id', '?') for m in client_tools]
-                print(f"🔧 去重: DB未在等待tool结果，丢弃{len(client_tools)}条客户端tool (ids: {stale_ids})")
-                client_new_msgs = [m for m in client_new_msgs if m.get("role") != "tool"]
+            if current_client_user is not None:
+                client_new_msgs.append(current_client_user)
+                removed_users = max(0, len(user_msgs) - 1)
+                if removed_users:
+                    print(f"🔧 去重: 过滤{removed_users}条冗余user，保留请求尾部当前user")
             else:
-                # DB在等待tool → 只保留匹配当前轮次assistant(tool_calls)的tool
-                expected_tool_ids = {tc.get("id") for tc in db_last.get("tool_calls", []) if tc.get("id")}
-                new_tools = [m for m in client_tools if m.get("tool_call_id") in expected_tool_ids]
-                stale_tools = [m for m in client_tools if m.get("tool_call_id") not in expected_tool_ids]
-                
-                if stale_tools:
-                    print(f"🔧 去重: 丢弃{len(stale_tools)}条非当前轮次tool (ids: {[m.get('tool_call_id','?') for m in stale_tools]})")
-                if new_tools:
-                    print(f"🔧 保留{len(new_tools)}条当前轮次tool (ids: {[m.get('tool_call_id','?') for m in new_tools]})")
-                
-                # 重建 client_new_msgs
-                last_msg = client_new_msgs[-1] if client_new_msgs else None
-                client_new_msgs = new_tools[:]
-                if last_msg and last_msg.get("role") == "user":
-                    client_new_msgs.append(last_msg)
-                
-                if new_tools:
-                    # Race condition 防护：DB的assistant(tool_calls)已确认存在（db_expecting_tool=True），
-                    # 但仍需检查是否被其他并发请求意外清除
-                    new_tool_ids = {m.get("tool_call_id") for m in new_tools if m.get("tool_call_id")}
-                    db_has_matching_ast = False
-                    for m in db_msgs:
-                        if m.get("role") == "assistant" and m.get("tool_calls"):
-                            ast_tc_ids = {tc.get("id") for tc in m["tool_calls"] if tc.get("id")}
-                            if new_tool_ids & ast_tc_ids:
-                                db_has_matching_ast = True
-                                break
-                    if not db_has_matching_ast and new_tool_ids:
-                        for m in messages:
-                            if m.get("role") == "assistant" and m.get("tool_calls"):
-                                ast_tc_ids = {tc.get("id") for tc in m["tool_calls"] if tc.get("id")}
-                                if new_tool_ids & ast_tc_ids:
-                                    client_new_msgs.insert(0, m)
-                                    print(f"⚠️ Race防护: 从客户端补充assistant(tool_calls)")
-                                    break
-        all_msgs = db_msgs + client_new_msgs
+                print(f"🔧 工具续跑: 丢弃客户端携带的{len(user_msgs)}条历史user")
+        # 工具结果轮次处理：只处理请求尾部的当前工具链，并用tool_call_id验证。
+        # 这同时覆盖“DB已保存assistant(tool_calls)”与“客户端结果先于后台持久化到达”的竞态。
+        all_client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
+        if all_client_tools:
+            db_last = db_msgs[-1] if db_msgs else None
+            accepted_tools, rejected_tools, assistant_for_race = reconcile_active_tool_results(
+                db_last,
+                trailing_client_assistant,
+                trailing_client_tools,
+            )
+
+            historical_tool_count = max(0, len(all_client_tools) - len(trailing_client_tools))
+            rejected_total = historical_tool_count + len(rejected_tools)
+            if rejected_total:
+                print(
+                    f"🔧 去重: 丢弃{rejected_total}条非当前客户端tool "
+                    f"(历史{historical_tool_count} + 当前无效{len(rejected_tools)})"
+                )
+            if accepted_tools:
+                print(
+                    f"🔧 保留{len(accepted_tools)}条当前轮次tool "
+                    f"(id_hashes={[_short_hash_text(str(m.get('tool_call_id') or '')) for m in accepted_tools]})"
+                )
+
+            # 删除客户端携带的全部tool历史，只把已验证的尾部结果加回来。
+            client_new_msgs = [m for m in client_new_msgs if m.get("role") not in ("tool",)]
+            trailing_user = current_client_user
+            client_new_msgs = []
+            if assistant_for_race:
+                client_new_msgs.append(assistant_for_race)
+                print("⚠️ tool持久化竞态: 使用客户端真实assistant(tool_calls)补齐当前调用链")
+            client_new_msgs.extend(accepted_tools)
+            if trailing_user:
+                client_new_msgs.append(trailing_user)
+
+        all_msgs = client_system_msgs + db_msgs + client_new_msgs
         
         # 同步更新tool_messages，避免process_memories_background存重复的旧tool
         tool_messages = [m for m in client_new_msgs if m.get("role") == "tool"]
         
-        print(f"📦 分区模式: DB历史{len(db_msgs)}条 + 客户端消息{len(client_new_msgs)}条")
+        print(
+            f"📦 分区模式: DB历史{len(db_msgs)}条({cache_diag.get('history_read_mode')}) + "
+            f"客户端system{len(client_system_msgs)}条 + 客户端消息{len(client_new_msgs)}条"
+        )
         
         messages = await build_partitioned_messages(
             session_id, all_msgs, base_system_prompt, user_message, cache_diag=cache_diag
@@ -4822,14 +5422,47 @@ async def chat_completions(request: Request):
     
     else:
         # ---------- 原有逻辑：system prompt + 记忆注入 ----------
+        # 非分区模式同样使用独立过滤规则。
+        filtered_client_system = filter_client_system_messages(
+            messages,
+            allow_base=CLIENT_BASE_SYSTEM_PASSTHROUGH,
+            allow_world_lore=CLIENT_WORLDBOOK_PASSTHROUGH,
+            allow_aru_components=CLIENT_ARU_COMPONENTS_PASSTHROUGH,
+        )
+        messages = filtered_client_system + [m for m in messages if m.get("role") != "system"]
         memory_block = ""
-        if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
-            memory_block = await build_system_prompt_with_memories(user_message)
-
-        if EXPERIENCE_RECALL_ENABLED and user_message:
-            experience_text = await build_experience_recall(user_message, get_active_session_id())
-            if experience_text:
-                memory_block = (memory_block + "\n\n" + experience_text) if memory_block else experience_text
+        experience_text = ""
+        continuity_text = await build_continuity_context_text() if user_message else ""
+        io_text = await build_io_context_text(get_active_session_id()) if user_message else ""
+        if _shared_recall_budget_active():
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, get_active_session_id())
+            remaining = max(0, SHARED_RECALL_MAX_CHARS - len(experience_text)
+                            - (2 if experience_text else 0))
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                memory_block = await build_system_prompt_with_memories(
+                    user_message, max_chars=remaining,
+                )
+            from recall_budget import combine_recall_blocks
+            memory_block = combine_recall_blocks(
+                memory_block, experience_text, max_chars=SHARED_RECALL_MAX_CHARS,
+            )
+        else:
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                memory_block = await build_system_prompt_with_memories(user_message)
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, get_active_session_id())
+                if experience_text:
+                    memory_block = (memory_block + "\n\n" + experience_text) if memory_block else experience_text
+        if io_text:
+            memory_block = (io_text + "\n\n" + memory_block) if memory_block else io_text
+        if continuity_text:
+            memory_block = (continuity_text + "\n\n" + memory_block) if memory_block else continuity_text
+        cache_diag["continuity_chars"] = len(continuity_text)
+        cache_diag["io_chars"] = len(io_text)
+        cache_diag["memory_chars"] = max(0, len(memory_block) - len(io_text) - (2 if io_text and memory_block != io_text else 0))
+        cache_diag["experience_chars"] = len(experience_text)
+        cache_diag["current_user_original_chars"] = len(user_message or "")
 
         has_system = any(msg.get("role") == "system" for msg in messages)
 
@@ -4871,6 +5504,7 @@ async def chat_completions(request: Request):
     if CACHE_PARTITION_ENABLED and not _is_anthropic_model(model):
         _strip_cache_control(body.get("messages", []))
     cache_diag["sent_breakpoints"] = _count_cache_breakpoints(body.get("messages", []))
+    _capture_outbound_diagnostic(request, body, cache_diag, client_system_segments)
     _log_cache_build_diag(cache_diag)
     for _diag_msg in reversed(body.get("messages", [])):
         if _diag_msg.get("role") == "user":
@@ -5851,6 +6485,17 @@ async def api_get_memories(layer: int = None, active_only: bool = None):
     return result
 
 
+@app.get("/api/memories/{memory_id}/lineage")
+async def api_get_memory_lineage(memory_id: int):
+    """Read-only ancestry preview; message source IDs remain unverified for legacy memories."""
+    if memory_id <= 0:
+        raise HTTPException(status_code=400, detail="invalid_memory_id")
+    result = await _db_module.get_memory_lineage_readonly(memory_id)
+    if not result["exists"]:
+        raise HTTPException(status_code=404, detail="memory_not_found")
+    return result
+
+
 @app.get("/api/memories/search")
 async def api_search_memories(q: str = "", limit: int = 20):
     """语义搜索记忆（Dashboard用，走后端 search_memories）"""
@@ -6279,10 +6924,121 @@ async def _experience_card_auto_tick() -> dict:
         return {"status": "failed", "reason": original_reason}
 
 
+
+def _continuity_clean_json(text: str):
+    raw=(text or "").strip()
+    if raw.startswith("```"):
+        lines=raw.splitlines()[1:]
+        if lines and lines[-1].strip()=="```": lines.pop()
+        raw="\n".join(lines)
+    return json.loads(raw)
+
+async def _continuity_auto_tick():
+    if not CONTINUITY_AUTO_ORGANIZE_ENABLED:
+        return {"status":"disabled"}
+    sid=get_active_session_id()
+    if not sid:
+        return {"status":"no_session"}
+    pool=await get_pool()
+    async with pool.acquire() as conn:
+        latest=await conn.fetchrow(
+            "SELECT id,created_at FROM conversations WHERE session_id=$1 ORDER BY id DESC LIMIT 1",sid)
+        if not latest:
+            return {"status":"no_messages"}
+        created=latest["created_at"]
+        if created.tzinfo is None:
+            created=created.replace(tzinfo=timezone.utc)
+        silence=(datetime.now(timezone.utc)-created.astimezone(timezone.utc)).total_seconds()/60
+        if silence<CONTINUITY_AUTO_SILENCE_MINUTES:
+            return {"status":"not_silent","silence_minutes":int(silence)}
+        checkpoint=await conn.fetchval("SELECT checkpoint FROM continuity_jobs WHERE job_key=$1","daily_organizer:"+sid)
+        try: checkpoint_id=int(checkpoint or 0)
+        except (TypeError,ValueError): checkpoint_id=0
+        rows=await conn.fetch(
+            """SELECT id,role,content,created_at FROM conversations
+               WHERE session_id=$1 AND id>$2 AND role IN('user','assistant')
+               ORDER BY id ASC LIMIT $3""",sid,checkpoint_id,CONTINUITY_AUTO_BATCH_LIMIT)
+    if not rows:
+        return {"status":"caught_up"}
+    messages=[dict(r) for r in rows]
+    allowed_ids={int(r["id"]) for r in messages}
+    current_topics=await list_topic_cards(None,80)
+    current_todos=await list_todos(None,120)
+    known_topic_ids={str(x["topic_id"]) for x in current_topics}
+    known_todo_ids={str(x["stable_id"]) for x in current_todos}
+    compact_topics=[{"topic_id":x["topic_id"],"title":x["title"],"current_state":x["current_state"],"status":x["status"]} for x in current_topics]
+    compact_todos=[{"stable_id":x["stable_id"],"title":x["title"],"details":x["details"],"status":x["status"],"topic_id":x["topic_id"]} for x in current_todos]
+    transcript="\n".join(
+        f"[#{m['id']} {m['role']} {m['created_at']}] {str(m['content'])[:3000]}" for m in messages)
+    prompt=f"""你是 Rora 网关的增量整理器。只处理下面这批新增聊天，不回写原聊天，不做人设分析。
+只更新持续主题信息卡和待办。聊天没有明确支持时不要更新；长期没提及不代表完成。
+每个更新必须提供 source_message_ids，且只能使用本批次真实 ID。
+已有主题：{json.dumps(compact_topics,ensure_ascii=False)}
+已有待办：{json.dumps(compact_todos,ensure_ascii=False)}
+新增聊天：
+{transcript}
+输出严格 JSON：
+{{"topics":[{{"topic_id":"已有ID或空","title":"","background":"","current_state":"","key_progress":[],"pending_questions":[],"next_steps":[],"status":"active|sleeping|completed|archived","source_message_ids":[1]}}],
+"todos":[{{"stable_id":"已有ID或空","topic_id":null,"title":"","details":"","status":"pending|completed|cancelled|changed|needs_confirmation","source_message_ids":[1]}}]}}
+没有变化就返回空数组。"""
+    if not MEMORY_API_BASE_URL or not MEMORY_API_KEY or not MEMORY_MODEL:
+        raise ValueError("memory_config_missing")
+    body={"model":MEMORY_MODEL,"messages":[{"role":"user","content":prompt}],"temperature":0.1,"top_p":0.8,"stream":False}
+    _apply_memory_thinking_option(body)
+    async with _httpx_client_for_url(MEMORY_API_BASE_URL,180.0) as client:
+        response=await client.post(MEMORY_API_BASE_URL,
+            headers={"Authorization":f"Bearer {MEMORY_API_KEY}","Content-Type":"application/json"},json=body)
+    response.raise_for_status()
+    data=response.json()
+    msg=((data.get("choices") or [{}])[0] or {}).get("message") or {}
+    parsed=_continuity_clean_json(msg.get("content") or "")
+    if not isinstance(parsed,dict):
+        raise ValueError("organizer_invalid_json")
+    applied_topics=applied_todos=0
+    for item in parsed.get("topics") or []:
+        if not isinstance(item,dict): continue
+        ids={int(x) for x in item.get("source_message_ids") or [] if isinstance(x,int) and not isinstance(x,bool)}
+        if not ids or not ids.issubset(allowed_ids): continue
+        existing=str(item.get("topic_id") or "").strip()
+        if existing and existing not in known_topic_ids: continue
+        await upsert_topic_card(item,reason="auto_incremental"); applied_topics+=1
+    for item in parsed.get("todos") or []:
+        if not isinstance(item,dict): continue
+        ids={int(x) for x in item.get("source_message_ids") or [] if isinstance(x,int) and not isinstance(x,bool)}
+        if not ids or not ids.issubset(allowed_ids): continue
+        existing=str(item.get("stable_id") or "").strip()
+        if existing and existing not in known_todo_ids: continue
+        await upsert_todo(item,reason="auto_incremental"); applied_todos+=1
+    last_id=max(allowed_ids)
+    async with pool.acquire() as conn:
+        await conn.execute("""INSERT INTO continuity_jobs(job_key,checkpoint,status,last_error,updated_at)
+          VALUES($1,$2,'ok','',NOW()) ON CONFLICT(job_key) DO UPDATE SET
+          checkpoint=$2,status='ok',last_error='',updated_at=NOW()""","daily_organizer:"+sid,str(last_id))
+    usage=data.get("usage") or {}
+    if usage:
+        try:
+            await save_token_usage(sid,MEMORY_MODEL,int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),int(usage.get("total_tokens") or 0),
+                usage_type="continuity_organizer")
+        except Exception: pass
+    return {"status":"ok","messages":len(messages),"last_id":last_id,"topics":applied_topics,"todos":applied_todos}
+
+async def _continuity_auto_loop():
+    while True:
+        try:
+            if CONTINUITY_AUTO_ORGANIZE_ENABLED:
+                await _continuity_auto_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[continuity-auto] {type(exc).__name__}",flush=True)
+        await asyncio.sleep(CONTINUITY_AUTO_POLL_MINUTES*60)
+
 async def _experience_card_auto_loop():
     while True:
         try:
-            await _experience_card_auto_tick()
+            if EXPERIENCE_CARD_AUTO_GENERATE:
+                await _experience_card_auto_tick()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -6352,6 +7108,44 @@ async def api_reprocess_experience_card(card_id: int, operation: str, request: R
     if not job_id:
         raise HTTPException(status_code=400, detail="job_id_required")
     return await _run_experience_generation(operation, job_id, card["source_session_id"], messages, card)
+
+
+@app.put("/api/memories/{memory_id}/sources")
+async def api_attach_memory_source_ids(memory_id: int, request: Request):
+    """Explicitly attach only same-session, existing original message IDs."""
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    body = await request.json()
+    try:
+        result = await _db_module.attach_verified_memory_sources(
+            memory_id, body.get("session_id"), body.get("message_ids"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", **result}
+
+
+@app.get("/api/memories/{memory_id}/sources")
+async def api_read_verified_memory_sources(memory_id: int):
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    result = await _db_module.get_verified_memory_sources_readonly(memory_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="memory_not_found")
+    return result
+
+
+@app.put("/api/memories/{memory_id}/pin")
+async def api_pin_memory(memory_id: int, request: Request):
+    """User-controlled pin; an inactive memory cannot be pinned."""
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    body = await request.json()
+    if type(body.get("pinned")) is not bool:
+        raise HTTPException(status_code=400, detail="invalid_pinned_flag")
+    item = await _db_module.set_memory_pinned(memory_id, body["pinned"])
+    if item is None:
+        raise HTTPException(status_code=404, detail="active_memory_not_found")
+    return {"status": "ok", **item}
 
 
 @app.put("/api/memories/{memory_id}")
@@ -7014,8 +7808,8 @@ async def api_delete_conversation(session_id: str):
     if not MEMORY_ENABLED:
         return {"error": "记忆系统未启用"}
     try:
-        await delete_conversation(session_id)
-        return {"status": "ok"}
+        recycle_id = await delete_conversation(session_id)
+        return {"status": "ok", "recycle_id": recycle_id}
     except Exception as e:
         return {"error": str(e)}
 
@@ -7028,10 +7822,104 @@ async def api_batch_delete(request: Request):
         body = await request.json()
         ids = body.get("session_ids", [])
         if ids:
-            await batch_delete_conversations(ids)
-        return {"status": "ok", "deleted": len(ids)}
+            archived = await batch_delete_conversations(ids) if ids else []
+        return {"status": "ok", "deleted": len(archived), "recycled": archived}
     except Exception as e:
         return {"error": str(e)}
+
+
+async def _mcp_read_topic(topic_id: str):
+    rows=await list_topic_cards(None,200)
+    for row in rows:
+        if str(row.get("topic_id") or "")==topic_id:
+            return row
+    return {"exists":False,"topic_id":topic_id}
+
+async def _mcp_read_experience(card_id: int):
+    card=await get_experience_card(card_id)
+    if not card:return {"exists":False,"card_id":card_id}
+    sources=await get_experience_card_source_messages(card_id)
+    return {"exists":True,"card":card,"source_messages":sources[:50]}
+
+async def _mcp_read_document(doc_id: str):
+    item=await read_document(doc_id)
+    return item or {"exists":False,"doc_id":doc_id}
+
+async def _mcp_read_summary():
+    sid=get_active_session_id()
+    state=await get_session_cache_state(sid)
+    return {"session_id":sid,"summary_parts":state.get("summary_parts") or [],
+            "a_start_round":state.get("a_start_round") or 0,
+            "summary_checkpoint_user_id":state.get("summary_checkpoint_user_id"),
+            "updated_at":state.get("updated_at")}
+
+
+@app.post("/mcp")
+async def mcp_readonly_endpoint(request: Request):
+    """Stateless JSON-RPC MCP subset; disabled by default and key-gated."""
+    if not MCP_READONLY_ENABLED:
+        raise HTTPException(status_code=404, detail="mcp_disabled")
+    if not GATEWAY_SECRET:
+        raise HTTPException(status_code=503, detail="gateway_secret_required")
+    presented = request.headers.get("x-gateway-key", "")
+    if not secrets.compare_digest(presented, GATEWAY_SECRET):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    try:
+        from mcp_readonly import dispatch
+        body = await request.json()
+        reply = await dispatch(
+            body, search=search_memories,
+            lineage=_db_module.get_memory_lineage_readonly,
+            original_search=_db_module.search_original_messages_readonly,
+            diary=list_diary_entries,
+            topics=list_topic_cards,
+            topic=_mcp_read_topic,
+            experience=_mcp_read_experience,
+            summary=_mcp_read_summary,
+            document=_mcp_read_document,
+        )
+        if reply is None:
+            return Response(status_code=202, headers={"Cache-Control": "no-store"})
+        return JSONResponse(reply, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        print(f"[mcp-readonly] {type(exc).__name__}", flush=True)
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None,
+             "error": {"code": -32603, "message": "Internal error"}},
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+@app.get("/api/conversations/recycle-bin")
+async def api_list_conversation_recycle_bin(limit: int = 50):
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    return {"items": await _db_module.list_recycled_conversations(limit)}
+
+
+@app.post("/api/conversations/recycle-bin/{recycle_id}/restore")
+async def api_restore_conversation_recycle_bin(recycle_id: int):
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    try:
+        restored = await _db_module.restore_recycled_conversation(recycle_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if not restored:
+        raise HTTPException(status_code=404, detail="recycled_conversation_missing")
+    return {"status": "ok", **restored}
+
+
+@app.delete("/api/conversations/recycle-bin/{recycle_id}")
+async def api_purge_conversation_recycle_bin(recycle_id: int, confirm: bool = False):
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    if not confirm:
+        raise HTTPException(status_code=400, detail="permanent_delete_requires_confirmation")
+    deleted = await _db_module.purge_recycled_conversation(recycle_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="recycled_conversation_missing")
+    return {"status": "ok", "permanently_deleted": recycle_id}
 
 
 @app.post("/api/admin/merge-sessions")
@@ -7132,10 +8020,11 @@ async def delete_message(message_id: int):
 @app.get("/api/partition/boundary/candidates")
 async def api_partition_boundary_candidates(
     session_id: str, before_id: int | None = None, limit: int = 80,
+    day: str | None = None, query: str | None = None, page: int = 1,
 ):
     """Read-only candidate user messages for a manually confirmed old cutoff."""
     from summary_boundary_realign import preview
-    return await preview(session_id.strip(), before_id, limit)
+    return await preview(session_id.strip(), before_id, limit, day, query, page)
 
 
 @app.post("/api/partition/boundary/confirm")
@@ -7148,6 +8037,7 @@ async def api_partition_boundary_confirm(request: Request):
         body.get("first_unsummarized_user_id"),
         body.get("state_token"),
         body.get("confirmation"),
+        body.get("preview_max_id"),
     )
 
 
@@ -7226,22 +8116,29 @@ async def api_update_summary(request: Request):
     try:
         body = await request.json()
         sid = body.get("session_id", "")
-        summary = body.get("summary", "")
+        summary = body.get("summary")
         if not sid:
             return {"error": "session_id 不能为空"}
+        if not (isinstance(summary, str) or
+                isinstance(summary, list) and all(isinstance(p, str) for p in summary)):
+            return {"error": "invalid_summary"}
         state = await get_session_cache_state(sid)
+        from summary_section_edit import _digest
+        actual_token = _digest([state["summary_parts"], state.get("summary_checkpoint_user_id"),
+                                str(state.get("updated_at"))], state["a_start_round"])
+        if body.get("whole_state_token") != actual_token:
+            return {"error": "summary_changed_since_open_refresh_editor"}
         summary_parts = [summary] if isinstance(summary, str) and summary else summary if isinstance(summary, list) else []
-        # 摘要清空时 a_start_round 也归零，否则历史会被跳过
-        a_start = state.get('a_start_round', 0) if summary_parts else 0
         from database import replace_manual_summary_if_unchanged
         committed = await replace_manual_summary_if_unchanged(
-            sid, state.get('summary_parts', []), state.get('a_start_round', 0),
-            state.get('summary_checkpoint_user_id'), summary_parts,
+            sid, state["summary_parts"], state["a_start_round"],
+            state.get("summary_checkpoint_user_id"), summary_parts,
         )
         if not committed:
             return {"error": "summary_changed_since_open_refresh_editor"}
-        total_len = sum(len(p) for p in summary_parts)
-        return {"status": "ok", "summary_parts": len(summary_parts), "summary_length": total_len}
+        return {"status": "ok", "summary_parts": len(summary_parts),
+                "summary_length": sum(len(p) for p in summary_parts),
+                "previous_state_backed_up": bool(state["summary_parts"])}
     except Exception as e:
         return {"error": str(e)}
 
@@ -7253,9 +8150,20 @@ async def api_clear_summary(request: Request):
         sid = body.get("session_id", "")
         if not sid:
             return {"error": "session_id 不能为空"}
-        # 摘要和 a_start_round 一起归零
-        await save_session_cache_state(sid, [], 0)
-        return {"status": "ok"}
+        state = await get_session_cache_state(sid)
+        from summary_section_edit import _digest
+        actual_token = _digest([state["summary_parts"], state.get("summary_checkpoint_user_id"),
+                                str(state.get("updated_at"))], state["a_start_round"])
+        if body.get("whole_state_token") != actual_token:
+            return {"error": "summary_changed_since_open_refresh_editor"}
+        from database import replace_manual_summary_if_unchanged
+        committed = await replace_manual_summary_if_unchanged(
+            sid, state["summary_parts"], state["a_start_round"],
+            state.get("summary_checkpoint_user_id"), [],
+        )
+        if not committed:
+            return {"error": "summary_changed_since_open_refresh_editor"}
+        return {"status": "ok", "previous_state_backed_up": bool(state["summary_parts"])}
     except Exception as e:
         return {"error": str(e)}
 
@@ -7521,6 +8429,168 @@ def _parse_bool(val, fallback=False) -> bool:
     return str(val).lower() in ("true", "1", "yes")
 
 
+@app.get("/api/continuity/diary")
+async def api_list_diary(start: str = "", end: str = "", limit: int = 200, status: str = "active"):
+    return {"items": await list_diary_entries(start or None, end or None, limit, status)}
+
+@app.post("/api/continuity/diary")
+async def api_create_diary(request: Request):
+    try:
+        return {"item": await create_diary_entry(await request.json())}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/api/continuity/diary/{entry_id}/regenerate")
+async def api_regenerate_diary(entry_id: int):
+    rows=await list_diary_entries(limit=1000,status="active")
+    item=next((x for x in rows if int(x.get("id") or 0)==entry_id),None)
+    if not item:
+        raise HTTPException(status_code=404,detail="diary_not_found")
+    source_ids=[int(x) for x in item.get("source_message_ids") or [] if isinstance(x,int)]
+    session_id=str(item.get("source_session_id") or "")
+    if not source_ids or not session_id:
+        raise HTTPException(status_code=409,detail="diary_has_no_verified_source_messages")
+    messages=await get_experience_source_messages(session_id,message_ids=source_ids)
+    found_ids={int(x["id"]) for x in messages}
+    if found_ids!=set(source_ids):
+        raise HTTPException(status_code=409,detail="diary_source_messages_missing")
+    transcript="\n".join(
+        f"[#{m['id']} {m['role']} {m['created_at']}] {m['content']}" for m in messages)
+    prompt=f"""根据下面真实聊天原文，重写这一篇日历日记正文。保持第一人称：我=林星遥，你=Sasa。
+保留具体生活细节、原话和情绪转折；不做人格分析，不补写原文没有的心理活动。
+日期范围：{item['date_start']} 至 {item['date_end']}
+标题：{item.get('title') or ''}
+原文：
+{transcript}
+只输出新的日记正文，不输出解释。"""
+    if not MEMORY_API_BASE_URL or not MEMORY_API_KEY or not MEMORY_MODEL:
+        raise HTTPException(status_code=503,detail="memory_config_missing")
+    body={"model":MEMORY_MODEL,"messages":[{"role":"user","content":prompt}],
+          "temperature":0.2,"top_p":0.9,"stream":False}
+    _apply_memory_thinking_option(body)
+    async with _httpx_client_for_url(MEMORY_API_BASE_URL,180.0) as client:
+        response=await client.post(MEMORY_API_BASE_URL,
+            headers={"Authorization":f"Bearer {MEMORY_API_KEY}","Content-Type":"application/json"},json=body)
+    response.raise_for_status()
+    data=response.json()
+    new_content=((((data.get("choices") or [{}])[0] or {}).get("message") or {}).get("content") or "").strip()
+    if not new_content:
+        raise HTTPException(status_code=502,detail="empty_regeneration")
+    updated=await update_diary_entry(entry_id,{"content":new_content},reason="ai_regenerate_from_verified_sources")
+    usage=data.get("usage") or {}
+    if usage:
+        try:
+            await save_token_usage(session_id,MEMORY_MODEL,int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),int(usage.get("total_tokens") or 0),
+                usage_type="diary_regeneration")
+        except Exception: pass
+    return {"item":updated,"source_message_ids":source_ids}
+
+@app.put("/api/continuity/diary/{entry_id}")
+async def api_update_diary(entry_id: int, request: Request):
+    body=await request.json()
+    try:
+        item=await update_diary_entry(entry_id,body,str(body.get("reason") or "manual_edit"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not item: raise HTTPException(status_code=404, detail="diary_not_found")
+    return {"item":item}
+
+@app.get("/api/continuity/topics")
+async def api_list_topics(status: str = "", limit: int = 200):
+    return {"items": await list_topic_cards(status or None,limit)}
+
+@app.post("/api/continuity/topics")
+async def api_upsert_topic(request: Request):
+    body=await request.json()
+    try:
+        return {"item":await upsert_topic_card(body,str(body.get("reason") or "manual_update"))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.get("/api/continuity/todos")
+async def api_list_todos(status: str = "", limit: int = 300):
+    return {"items": await list_todos(status or None,limit)}
+
+@app.post("/api/continuity/todos")
+async def api_upsert_todo(request: Request):
+    body=await request.json()
+    try:
+        return {"item":await upsert_todo(body,str(body.get("reason") or "manual_update"))}
+    except (ValueError,TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.get("/api/continuity/documents")
+async def api_list_documents(kind: str = "", query: str = "", limit: int = 100, status: str = "active"):
+    return {"items":await list_documents(kind or None,query,limit,status)}
+
+@app.post("/api/continuity/documents")
+async def api_upsert_document(request: Request):
+    body=await request.json()
+    try:
+        return {"item":await upsert_document(body,str(body.get("reason") or "manual_update"))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc))
+
+@app.get("/api/continuity/documents/{doc_id}")
+async def api_read_document(doc_id: str):
+    item=await read_document(doc_id)
+    if not item:raise HTTPException(status_code=404,detail="document_not_found")
+    return {"item":item}
+
+
+@app.get("/api/continuity/{kind}/{item_id}/versions")
+async def api_continuity_versions(kind: str,item_id: int,limit: int = 50):
+    try:
+        return {"items":await list_versions(kind,item_id,limit)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/api/continuity/{kind}/{item_id}/restore/{version}")
+async def api_continuity_restore(kind: str,item_id: int,version: int,request: Request):
+    body=await request.json()
+    if str(body.get("confirm") or "") != "确认恢复版本":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    try:
+        item=await restore_version(kind,item_id,version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not item: raise HTTPException(status_code=404, detail="version_or_item_not_found")
+    return {"item":item}
+
+@app.post("/api/continuity/organize-now")
+async def api_continuity_organize_now():
+    try:
+        return await _continuity_auto_tick()
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc))
+
+@app.get("/api/continuity/context-preview")
+async def api_continuity_context_preview():
+    text=await build_continuity_context(
+        recent_days=CONTINUITY_RECENT_DAYS,max_chars=CONTINUITY_MAX_CHARS,
+        include_topics=CONTINUITY_INCLUDE_TOPICS,include_todos=CONTINUITY_INCLUDE_TODOS)
+    return {"enabled":CONTINUITY_CONTEXT_ENABLED,"chars":len(text),"text":text}
+
+@app.post("/api/continuity/summary-import/preview")
+async def api_continuity_summary_import_preview():
+    sid=get_active_session_id()
+    state=await get_session_cache_state(sid)
+    sections=parse_explicit_dated_summary_sections(state.get("summary_parts") or [])
+    return {"session_id":sid,"count":len(sections),"sections":sections[:200],
+            "note":"只识别明确日期标题；不会猜来源消息ID；预览不写数据库。"}
+
+@app.post("/api/continuity/summary-import/execute")
+async def api_continuity_summary_import_execute(request: Request):
+    body=await request.json()
+    if str(body.get("confirm") or "") != "确认导入日历":
+        raise HTTPException(status_code=400,detail="confirmation_required")
+    sid=get_active_session_id()
+    state=await get_session_cache_state(sid)
+    result=await import_explicit_summary_sections(sid,state.get("summary_parts") or [],CACHE_SUMMARY_MODEL)
+    return {"status":"ok",**result}
+
+
 @app.get("/api/settings")
 async def get_settings():
     """获取高级设置（数据库优先，fallback 到环境变量/运行时默认值）"""
@@ -7550,15 +8620,54 @@ async def get_settings():
             "MAX_MEMORIES_INJECT":     int(db.get("MAX_MEMORIES_INJECT") or MAX_MEMORIES_INJECT),
             "MIN_SCORE_THRESHOLD":     float(db.get("MIN_SCORE_THRESHOLD") or _db_module.MIN_SCORE_THRESHOLD),
             "MEMORY_EXTRACT_INTERVAL": int(db.get("MEMORY_EXTRACT_INTERVAL") or MEMORY_EXTRACT_INTERVAL),
+            "EXPERIENCE_CARD_AUTO_GENERATE": _parse_bool(db.get("EXPERIENCE_CARD_AUTO_GENERATE"), EXPERIENCE_CARD_AUTO_GENERATE),
+            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": int(db.get("EXPERIENCE_CARD_AUTO_SILENCE_MINUTES") or EXPERIENCE_CARD_AUTO_SILENCE_MINUTES),
+            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": int(db.get("EXPERIENCE_CARD_AUTO_POLL_MINUTES") or EXPERIENCE_CARD_AUTO_POLL_MINUTES),
+            "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": int(db.get("EXPERIENCE_CARD_AUTO_BATCH_LIMIT") or EXPERIENCE_CARD_AUTO_BATCH_LIMIT),
+            "MEMORY_DEDUP_ENABLED": _parse_bool(db.get("MEMORY_DEDUP_ENABLED"), MEMORY_DEDUP_ENABLED),
+            "MEMORY_RERANK_ENABLED": _parse_bool(db.get("MEMORY_RERANK_ENABLED"), MEMORY_RERANK_ENABLED),
+            "MEMORY_QUERY_ALIASES_JSON": db.get("MEMORY_QUERY_ALIASES_JSON") or MEMORY_QUERY_ALIASES_JSON,
+            "MEMORY_RERANK_MODEL": db.get("MEMORY_RERANK_MODEL") or MEMORY_RERANK_MODEL,
+            "MEMORY_PINNED_ENABLED": _parse_bool(db.get("MEMORY_PINNED_ENABLED"), MEMORY_PINNED_ENABLED),
+            "SHARED_RECALL_BUDGET_ENABLED": _parse_bool(db.get("SHARED_RECALL_BUDGET_ENABLED"), SHARED_RECALL_BUDGET_ENABLED),
+            "SHARED_RECALL_MAX_CHARS": int(db.get("SHARED_RECALL_MAX_CHARS") or SHARED_RECALL_MAX_CHARS),
+            "SHARED_RECALL_CARD_MAX_CHARS": int(db.get("SHARED_RECALL_CARD_MAX_CHARS") or SHARED_RECALL_CARD_MAX_CHARS),
+            "MCP_READONLY_ENABLED": _parse_bool(db.get("MCP_READONLY_ENABLED"), MCP_READONLY_ENABLED),
             "EXPERIENCE_RECALL_ENABLED": _parse_bool(db.get("EXPERIENCE_RECALL_ENABLED"), EXPERIENCE_RECALL_ENABLED),
             "EXPERIENCE_RECALL_EVERY_ROUNDS": int(db.get("EXPERIENCE_RECALL_EVERY_ROUNDS") or EXPERIENCE_RECALL_EVERY_ROUNDS),
-            "EXPERIENCE_RECALL_MAX_CARDS": int(db.get("EXPERIENCE_RECALL_MAX_CARDS") or EXPERIENCE_RECALL_MAX_CARDS),
+            "EXPERIENCE_RECALL_MAX_CARDS": 1,
 
             # 缓存分区
             "CACHE_PARTITION_ENABLED": _parse_bool(db.get("CACHE_PARTITION_ENABLED"), CACHE_PARTITION_ENABLED),
             "CACHE_PARTITION_X":       int(db.get("CACHE_PARTITION_X") or CACHE_PARTITION_X),
             "CACHE_PARTITION_TRIGGER": db.get("CACHE_PARTITION_TRIGGER") or CACHE_PARTITION_TRIGGER,
             "CACHE_PARTITION_WINDOW":  int(db.get("CACHE_PARTITION_WINDOW") or CACHE_PARTITION_WINDOW),
+            "CLIENT_SYSTEM_PASSTHROUGH": _parse_bool(db.get("CLIENT_SYSTEM_PASSTHROUGH"), CLIENT_SYSTEM_PASSTHROUGH),
+            "CLIENT_BASE_SYSTEM_PASSTHROUGH": _parse_bool(db.get("CLIENT_BASE_SYSTEM_PASSTHROUGH"), CLIENT_BASE_SYSTEM_PASSTHROUGH),
+            "CLIENT_WORLDBOOK_PASSTHROUGH": _parse_bool(db.get("CLIENT_WORLDBOOK_PASSTHROUGH"), CLIENT_WORLDBOOK_PASSTHROUGH),
+            "CLIENT_ARU_COMPONENTS_PASSTHROUGH": _parse_bool(db.get("CLIENT_ARU_COMPONENTS_PASSTHROUGH"), CLIENT_ARU_COMPONENTS_PASSTHROUGH),
+            "CLIENT_SYSTEM_CAPTURE": _parse_bool(db.get("CLIENT_SYSTEM_CAPTURE"), CLIENT_SYSTEM_CAPTURE),
+            "CHAT_API_ENABLED": _parse_bool(db.get("CHAT_API_ENABLED"), CHAT_API_ENABLED),
+            "PUSH_TRIGGER_ENABLED": _parse_bool(db.get("PUSH_TRIGGER_ENABLED"), PUSH_TRIGGER_ENABLED),
+            "HEALTH_PUSH_ENABLED": _parse_bool(db.get("HEALTH_PUSH_ENABLED"), HEALTH_PUSH_ENABLED),
+            "STATUS_PUSH_ENABLED": _parse_bool(db.get("STATUS_PUSH_ENABLED"), STATUS_PUSH_ENABLED),
+            "IO_CONTEXT_INGEST_ENABLED": _parse_bool(db.get("IO_CONTEXT_INGEST_ENABLED"), IO_CONTEXT_INGEST_ENABLED),
+            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": int(db.get("IO_CONTEXT_INGEST_INTERVAL_SECONDS") or IO_CONTEXT_INGEST_INTERVAL_SECONDS),
+            "IO_CONTEXT_CHAT_ENABLED": _parse_bool(db.get("IO_CONTEXT_CHAT_ENABLED"), IO_CONTEXT_CHAT_ENABLED),
+            "IO_CONTEXT_CHAT_EVERY_ROUNDS": int(db.get("IO_CONTEXT_CHAT_EVERY_ROUNDS") or IO_CONTEXT_CHAT_EVERY_ROUNDS),
+            "IO_CONTEXT_CHAT_MAX_CHARS": int(db.get("IO_CONTEXT_CHAT_MAX_CHARS") or IO_CONTEXT_CHAT_MAX_CHARS),
+            "CONTINUITY_CONTEXT_ENABLED": _parse_bool(db.get("CONTINUITY_CONTEXT_ENABLED"), CONTINUITY_CONTEXT_ENABLED),
+            "CONTINUITY_RECENT_DAYS": int(db.get("CONTINUITY_RECENT_DAYS") or CONTINUITY_RECENT_DAYS),
+            "CONTINUITY_MAX_CHARS": int(db.get("CONTINUITY_MAX_CHARS") or CONTINUITY_MAX_CHARS),
+            "CONTINUITY_INCLUDE_TOPICS": _parse_bool(db.get("CONTINUITY_INCLUDE_TOPICS"), CONTINUITY_INCLUDE_TOPICS),
+            "CONTINUITY_INCLUDE_TODOS": _parse_bool(db.get("CONTINUITY_INCLUDE_TODOS"), CONTINUITY_INCLUDE_TODOS),
+            "DIARY_AUTO_SYNC_SUMMARY_ENABLED": _parse_bool(db.get("DIARY_AUTO_SYNC_SUMMARY_ENABLED"), DIARY_AUTO_SYNC_SUMMARY_ENABLED),
+            "CONTINUITY_AUTO_ORGANIZE_ENABLED": _parse_bool(db.get("CONTINUITY_AUTO_ORGANIZE_ENABLED"), CONTINUITY_AUTO_ORGANIZE_ENABLED),
+            "CONTINUITY_AUTO_POLL_MINUTES": int(db.get("CONTINUITY_AUTO_POLL_MINUTES") or CONTINUITY_AUTO_POLL_MINUTES),
+            "CONTINUITY_AUTO_SILENCE_MINUTES": int(db.get("CONTINUITY_AUTO_SILENCE_MINUTES") or CONTINUITY_AUTO_SILENCE_MINUTES),
+            "CONTINUITY_AUTO_BATCH_LIMIT": int(db.get("CONTINUITY_AUTO_BATCH_LIMIT") or CONTINUITY_AUTO_BATCH_LIMIT),
+            "SHADOW_MIND_RULES_ENABLED": _parse_bool(db.get("SHADOW_MIND_RULES_ENABLED"), SHADOW_MIND_RULES_ENABLED),
+            "OUTBOUND_DIAGNOSTIC_CAPTURE": _parse_bool(db.get("OUTBOUND_DIAGNOSTIC_CAPTURE"), OUTBOUND_DIAGNOSTIC_CAPTURE),
             "CACHE_SUMMARY_MODEL":     db.get("CACHE_SUMMARY_MODEL") or str(CACHE_SUMMARY_MODEL),
             "SUMMARY_API_BASE_URL":    db.get("SUMMARY_API_BASE_URL") or str(SUMMARY_API_BASE_URL),
             "SUMMARY_API_KEY":         _mask_key(summary_key_raw),
@@ -7595,6 +8704,30 @@ async def get_settings():
         return {"error": str(e)}
 
 
+@app.get("/api/outbound-diagnostic")
+async def get_outbound_diagnostic():
+    """Return recent final provider-bound message-layout snapshots."""
+    return {
+        "status": "ok",
+        "capture_enabled": OUTBOUND_DIAGNOSTIC_CAPTURE,
+        "items": list(reversed(_outbound_diagnostic_history)),
+    }
+
+
+@app.get("/api/client-system-diagnostic")
+async def get_client_system_diagnostic():
+    """Return only the most recently captured client system payload."""
+    return {
+        "status": "ok",
+        "passthrough": CLIENT_SYSTEM_PASSTHROUGH,
+        "base_passthrough": CLIENT_BASE_SYSTEM_PASSTHROUGH,
+        "worldbook_passthrough": CLIENT_WORLDBOOK_PASSTHROUGH,
+        "aru_components_passthrough": CLIENT_ARU_COMPONENTS_PASSTHROUGH,
+        "capture_enabled": CLIENT_SYSTEM_CAPTURE,
+        "last": _last_client_system_capture,
+    }
+
+
 @app.put("/api/settings")
 async def save_settings(request: Request):
     """保存高级设置（写入数据库 + 热更新运行时变量，立即生效无需重启）"""
@@ -7615,13 +8748,52 @@ async def save_settings(request: Request):
             "MEMORY_ENABLED":        lambda v: _parse_bool(v),
             "MAX_MEMORIES_INJECT":   int,
             "MEMORY_EXTRACT_INTERVAL": int,
+            "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
+            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(1, int(v)),
+            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(1, int(v)),
+            "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 500)),
+            "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
+            "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
+            "MEMORY_QUERY_ALIASES_JSON": str,
+            "MEMORY_RERANK_MODEL": str,
+            "MEMORY_PINNED_ENABLED": lambda v: _parse_bool(v),
+            "SHARED_RECALL_BUDGET_ENABLED": lambda v: _parse_bool(v),
+            "SHARED_RECALL_MAX_CHARS": lambda v: max(0, min(int(v), 30000)),
+            "SHARED_RECALL_CARD_MAX_CHARS": lambda v: max(0, min(int(v), 600)),
+            "MCP_READONLY_ENABLED": lambda v: _parse_bool(v),
             "EXPERIENCE_RECALL_ENABLED": lambda v: _parse_bool(v),
             "EXPERIENCE_RECALL_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
-            "EXPERIENCE_RECALL_MAX_CARDS": lambda v: max(1, min(int(v), 2)),
+            "EXPERIENCE_RECALL_MAX_CARDS": lambda v: 1,
             "CACHE_PARTITION_ENABLED": lambda v: _parse_bool(v),
             "CACHE_PARTITION_X":     int,
             "CACHE_PARTITION_TRIGGER": str,
             "CACHE_PARTITION_WINDOW": int,
+            "CLIENT_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+            "CLIENT_BASE_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+            "CLIENT_WORLDBOOK_PASSTHROUGH": lambda v: _parse_bool(v),
+            "CLIENT_ARU_COMPONENTS_PASSTHROUGH": lambda v: _parse_bool(v),
+            "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
+            "CHAT_API_ENABLED": lambda v: _parse_bool(v),
+            "PUSH_TRIGGER_ENABLED": lambda v: _parse_bool(v),
+            "HEALTH_PUSH_ENABLED": lambda v: _parse_bool(v),
+            "STATUS_PUSH_ENABLED": lambda v: _parse_bool(v),
+            "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
+            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: max(0, int(v)),
+            "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
+            "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
+            "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
+            "CONTINUITY_CONTEXT_ENABLED": lambda v: _parse_bool(v),
+            "CONTINUITY_RECENT_DAYS": lambda v: max(0, min(int(v), 30)),
+            "CONTINUITY_MAX_CHARS": lambda v: max(0, min(int(v), 20000)),
+            "CONTINUITY_INCLUDE_TOPICS": lambda v: _parse_bool(v),
+            "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
+            "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
+            "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
+            "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(5, min(int(v), 1440)),
+            "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+            "CONTINUITY_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 300)),
+            "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
+            "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
             "CACHE_SUMMARY_MODEL":   str,
             "SUMMARY_API_BASE_URL":  str,
             "SUMMARY_API_KEY":       str,
@@ -7681,6 +8853,23 @@ async def save_settings(request: Request):
                 continue
 
             # --- 常规字段 ---
+            if key == "MEMORY_QUERY_ALIASES_JSON":
+                raw = str(value).strip()
+                if len(raw) > 8000:
+                    raise HTTPException(status_code=400, detail="alias_dictionary_too_large")
+                try:
+                    dictionary = json.loads(raw) if raw else {}
+                    if not isinstance(dictionary, dict) or len(dictionary) > 80:
+                        raise ValueError("aliases_must_be_object_with_max_80_keys")
+                    if any(not isinstance(k, str) or not isinstance(v, list) or
+                           len(v) > 8 or any(not isinstance(item, str) for item in v)
+                           for k, v in dictionary.items()):
+                        raise ValueError("invalid_alias_dictionary_values")
+                except (ValueError, TypeError) as exc:
+                    raise HTTPException(status_code=400, detail=f"invalid_alias_dictionary: {exc}")
+                value = raw
+            if key == "EXPERIENCE_RECALL_MAX_CARDS":
+                value = 1
             await set_gateway_config(key, str(value))
 
             if key in _MAIN_VARS:
@@ -7725,6 +8914,8 @@ async def save_settings(request: Request):
 # 接收健康数据 
 @app.post("/api/health/push")
 async def push_health_data(data: HealthData):
+    if not HEALTH_PUSH_ENABLED:
+        raise HTTPException(status_code=503, detail="health_push_disabled")
     # 因为有中间件保护，能走到这里的绝对是自己人
     print("收到健康数据：", data.dict())
     return {"status": "success", "message": "健康数据已收到，等待对接数据库"}
@@ -7732,6 +8923,8 @@ async def push_health_data(data: HealthData):
 # 接收状态数据
 @app.post("/api/status/push")
 async def push_status_data(data: StatusData):
+    if not STATUS_PUSH_ENABLED:
+        raise HTTPException(status_code=503, detail="status_push_disabled")
     print("收到状态数据：", data.dict())
     return {"status": "success", "message": "环境状态已收到，等待对接数据库"}
 
