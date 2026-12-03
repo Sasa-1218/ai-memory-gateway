@@ -1415,6 +1415,11 @@
                     <div class="settings-field settings-toggle-row"><label>包含活跃信息卡</label><label class="toggle"><input type="checkbox" id="set-CONTINUITY_INCLUDE_TOPICS"><span class="toggle-slider"></span></label></div>
                     <div class="settings-field settings-toggle-row"><label>包含未完成 / 待确认事项</label><label class="toggle"><input type="checkbox" id="set-CONTINUITY_INCLUDE_TODOS"><span class="toggle-slider"></span></label></div>
                     <div class="settings-field settings-toggle-row"><div><label>摘要成功后同步明确日期段到日历</label><small class="form-hint">只复制明确日期标题段；不改摘要、不猜来源 ID，hash 去重。</small></div><label class="toggle"><input type="checkbox" id="set-DIARY_AUTO_SYNC_SUMMARY_ENABLED"><span class="toggle-slider"></span></label></div>
+                    <div class="settings-field settings-toggle-row"><div><label>自动增量整理信息卡 / 待办</label><small class="form-hint">默认关闭。只处理检查点之后的新聊天；保存成功后才推进检查点。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_AUTO_ORGANIZE_ENABLED"><span class="toggle-slider"></span></label></div>
+                    <div class="settings-field"><label>自动整理检查频率（分钟）</label><input type="number" id="set-CONTINUITY_AUTO_POLL_MINUTES" class="input" min="5" max="1440"></div>
+                    <div class="settings-field"><label>静默多久后整理（分钟）</label><input type="number" id="set-CONTINUITY_AUTO_SILENCE_MINUTES" class="input" min="10" max="1440"></div>
+                    <div class="settings-field"><label>单批最多读取聊天条数</label><input type="number" id="set-CONTINUITY_AUTO_BATCH_LIMIT" class="input" min="8" max="300"></div>
+                    <div class="settings-field"><button class="btn btn-secondary" type="button" onclick="runContinuityOrganizerNow()">立即运行一次增量整理</button><small class="form-hint">仍只读取检查点后的新增聊天；不会重新扫描全部历史。</small></div>
                 </div>
 
                 <div class="card settings-card">
