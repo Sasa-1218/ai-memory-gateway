@@ -43,8 +43,13 @@ class MCPGatewayAuthTests(unittest.IsolatedAsyncioTestCase):
             response=await main.mcp_readonly_endpoint(request)
         payload=json.loads(response.body)
         self.assertEqual(response.status_code,200)
-        self.assertEqual([item["name"] for item in payload["result"]["tools"]],
-                         ["search_memories","memory_lineage"])
+        self.assertEqual(
+            {item["name"] for item in payload["result"]["tools"]},
+            {"search_memories","memory_lineage","search_original_messages","read_diary",
+             "list_topic_cards","read_topic_card","read_experience","read_summary_source"},
+        )
+        self.assertTrue(all(not name.startswith(("write_","delete_","update_","forget_"))
+                            for name in {item["name"] for item in payload["result"]["tools"]}))
 
 
 if __name__=="__main__":
