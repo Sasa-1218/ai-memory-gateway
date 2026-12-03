@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 from mcp_readonly import dispatch
 
 EXPECTED={"search_memories","memory_lineage","search_original_messages","read_diary",
-          "list_topic_cards","read_topic_card","read_experience","read_summary_source"}
+          "list_topic_cards","read_topic_card","read_experience","read_summary_source","read_document"}
 
 class ReadOnlyMCPTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -15,11 +15,12 @@ class ReadOnlyMCPTests(unittest.IsolatedAsyncioTestCase):
         self.topic=AsyncMock(return_value={"topic_id":"t1","title":"主题"})
         self.experience=AsyncMock(return_value={"exists":True,"card":{"id":2}})
         self.summary=AsyncMock(return_value={"summary_parts":["摘要"]})
+        self.document=AsyncMock(return_value={"doc_id":"d1","title":"资料"})
 
     async def send(self,method,params=None):
         return await dispatch({"jsonrpc":"2.0","id":1,"method":method,"params":params},
           search=self.search,lineage=self.lineage,original_search=self.original,diary=self.diary,
-          topics=self.topics,topic=self.topic,experience=self.experience,summary=self.summary)
+          topics=self.topics,topic=self.topic,experience=self.experience,summary=self.summary,document=self.document)
 
     async def test_initialize(self):
         r=await self.send("initialize");self.assertIn("tools",r["result"]["capabilities"])
@@ -43,6 +44,7 @@ class ReadOnlyMCPTests(unittest.IsolatedAsyncioTestCase):
           ("read_topic_card",{"topic_id":"t1"},"主题"),
           ("read_experience",{"card_id":2},"card"),
           ("read_summary_source",{},"摘要"),
+          ("read_document",{"doc_id":"d1"},"资料"),
         ]
         for name,args,needle in calls:
             r=await self.send("tools/call",{"name":name,"arguments":args})
