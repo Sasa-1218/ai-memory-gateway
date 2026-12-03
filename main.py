@@ -61,6 +61,10 @@ from memory_inspector import (
     matched_terms,
 )
 from tool_chain import trailing_client_tool_chain, trailing_client_user, reconcile_active_tool_results
+from client_system_filter import (
+    filter_client_system_messages,
+    summarize_client_system_messages,
+)
 
 # ============================================================
 # 配置项 —— 全部从环境变量读取，部署时在云平台面板里设置
@@ -106,6 +110,9 @@ GATEWAY_SECRET = os.getenv("GATEWAY_SECRET", "")
 
 # io 感知数据入口密钥：独立于 Kelivo 使用的 X-Gateway-Key
 IO_INGEST_SECRET = os.getenv("IO_INGEST_SECRET", "")
+IO_CONTEXT_INGEST_ENABLED = os.getenv("IO_CONTEXT_INGEST_ENABLED", "true").lower() == "true"
+# 0 = 不限频；>0 = 两批 IO 感知写入之间至少间隔 N 秒
+IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INTERVAL_SECONDS", "0")))
 
 # Cloudflare Access：用于 Dashboard 页面和 Dashboard 私有接口
 # CF_ACCESS_TEAM_DOMAIN 示例：https://your-team.cloudflareaccess.com
@@ -144,7 +151,17 @@ CACHE_PARTITION_X = int(os.getenv("CACHE_PARTITION_X", "15"))
 CACHE_SUMMARY_MODEL = os.getenv("CACHE_SUMMARY_MODEL", "anthropic/claude-haiku-4.5")
 CACHE_PARTITION_TRIGGER = os.getenv("CACHE_PARTITION_TRIGGER", "rounds")  # rounds=按轮次 | time=按时间窗口
 CACHE_PARTITION_WINDOW = int(os.getenv("CACHE_PARTITION_WINDOW", "30"))  # 时间窗口（分钟），仅 trigger=time 时生效
+# 旧总开关仅保留为兼容默认值；新版本按内容类别独立控制。
 CLIENT_SYSTEM_PASSTHROUGH = os.getenv("CLIENT_SYSTEM_PASSTHROUGH", "false").lower() == "true"
+CLIENT_BASE_SYSTEM_PASSTHROUGH = os.getenv(
+    "CLIENT_BASE_SYSTEM_PASSTHROUGH",
+    "true" if CLIENT_SYSTEM_PASSTHROUGH else "false",
+).lower() == "true"
+CLIENT_WORLDBOOK_PASSTHROUGH = os.getenv("CLIENT_WORLDBOOK_PASSTHROUGH", "true").lower() == "true"
+CLIENT_ARU_COMPONENTS_PASSTHROUGH = os.getenv(
+    "CLIENT_ARU_COMPONENTS_PASSTHROUGH",
+    "true" if CLIENT_SYSTEM_PASSTHROUGH else "false",
+).lower() == "true"
 CLIENT_SYSTEM_CAPTURE = os.getenv("CLIENT_SYSTEM_CAPTURE", "false").lower() == "true"
 _last_client_system_capture = {
     "captured_at": None, "count": 0, "chars": 0, "hash": "", "content": ""
@@ -509,7 +526,12 @@ async def lifespan(app: FastAPI):
                         "CACHE_PARTITION_X": int, "CACHE_PARTITION_TRIGGER": str,
                         "CACHE_PARTITION_WINDOW": int, "CACHE_SUMMARY_MODEL": str,
                         "CLIENT_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+                        "CLIENT_BASE_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+                        "CLIENT_WORLDBOOK_PASSTHROUGH": lambda v: _parse_bool(v),
+                        "CLIENT_ARU_COMPONENTS_PASSTHROUGH": lambda v: _parse_bool(v),
                         "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
+                        "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
+                        "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: max(0, int(v)),
                         "SUMMARY_API_BASE_URL": str, "SUMMARY_API_KEY": str,
                         "CACHE_SUMMARY_BUDGET_CHARS": int, "SUMMARY_KEEP_RECENT": int,
                         "FORCE_STREAM": lambda v: _parse_bool(v),
@@ -4615,6 +4637,22 @@ def _io_event_type_summary(events: list) -> str:
 @app.post("/v1/io/context/events")
 async def io_context_events(request: Request):
     """io 感知事件入口：只写入设备/环境数据，不调用模型、不写 conversations。"""
+    if not IO_CONTEXT_INGEST_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "io_context_ingest_disabled"})
+
+    if IO_CONTEXT_INGEST_INTERVAL_SECONDS > 0:
+        latest_received = await get_latest_io_received_at()
+        if latest_received is not None:
+            now_utc = datetime.now(timezone.utc)
+            if latest_received.tzinfo is None:
+                latest_received = latest_received.replace(tzinfo=timezone.utc)
+            elapsed = (now_utc - latest_received.astimezone(timezone.utc)).total_seconds()
+            if elapsed < IO_CONTEXT_INGEST_INTERVAL_SECONDS:
+                return {
+                    "status": "skipped",
+                    "reason": "io_context_interval",
+                    "retry_after_seconds": max(1, int(IO_CONTEXT_INGEST_INTERVAL_SECONDS - elapsed)),
+                }
     try:
         body = await request.json()
     except Exception:
@@ -4684,6 +4722,7 @@ async def chat_completions(request: Request):
 
     # ---------- 客户端system诊断（可只捕获、不注入） ----------
     raw_client_system_msgs = [m for m in messages if m.get("role") == "system"]
+    client_system_segments = summarize_client_system_messages(raw_client_system_msgs)
     if CLIENT_SYSTEM_CAPTURE and raw_client_system_msgs:
         parts = []
         for m in raw_client_system_msgs:
@@ -4704,6 +4743,7 @@ async def chat_completions(request: Request):
             "chars": len(captured),
             "hash": _short_hash_text(captured),
             "content": captured,
+            "segments": client_system_segments,
         }
     
     # ---------- 检测是否应跳过对话存储 ----------
@@ -4799,10 +4839,13 @@ async def chat_completions(request: Request):
             cache_diag["history_read_mode"] = "error"
             cache_diag["db_history_rows"] = 0
         
-        # 客户端system必须保留给build_partitioned_messages合并进网关system。
-        client_system_msgs = (
-            [m for m in messages if m.get("role") == "system"]
-            if CLIENT_SYSTEM_PASSTHROUGH else []
+        # Aru 会把客户端基础提示、World lore、组件说明合并进同一条 role=system。
+        # 这里按类别拆分后独立决定是否进入上游，避免“关客户端提示”误伤世界书。
+        client_system_msgs = filter_client_system_messages(
+            messages,
+            allow_base=CLIENT_BASE_SYSTEM_PASSTHROUGH,
+            allow_world_lore=CLIENT_WORLDBOOK_PASSTHROUGH,
+            allow_aru_components=CLIENT_ARU_COMPONENTS_PASSTHROUGH,
         )
         # 非system消息后续按DB状态去重。
         client_new_msgs = [m for m in messages if m.get("role") != "system"]
@@ -4876,8 +4919,14 @@ async def chat_completions(request: Request):
     
     else:
         # ---------- 原有逻辑：system prompt + 记忆注入 ----------
-        if not CLIENT_SYSTEM_PASSTHROUGH:
-            messages = [m for m in messages if m.get("role") != "system"]
+        # 非分区模式同样使用独立过滤规则。
+        filtered_client_system = filter_client_system_messages(
+            messages,
+            allow_base=CLIENT_BASE_SYSTEM_PASSTHROUGH,
+            allow_world_lore=CLIENT_WORLDBOOK_PASSTHROUGH,
+            allow_aru_components=CLIENT_ARU_COMPONENTS_PASSTHROUGH,
+        )
+        messages = filtered_client_system + [m for m in messages if m.get("role") != "system"]
         memory_block = ""
         if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
             memory_block = await build_system_prompt_with_memories(user_message)
@@ -7636,7 +7685,12 @@ async def get_settings():
             "CACHE_PARTITION_TRIGGER": db.get("CACHE_PARTITION_TRIGGER") or CACHE_PARTITION_TRIGGER,
             "CACHE_PARTITION_WINDOW":  int(db.get("CACHE_PARTITION_WINDOW") or CACHE_PARTITION_WINDOW),
             "CLIENT_SYSTEM_PASSTHROUGH": _parse_bool(db.get("CLIENT_SYSTEM_PASSTHROUGH"), CLIENT_SYSTEM_PASSTHROUGH),
+            "CLIENT_BASE_SYSTEM_PASSTHROUGH": _parse_bool(db.get("CLIENT_BASE_SYSTEM_PASSTHROUGH"), CLIENT_BASE_SYSTEM_PASSTHROUGH),
+            "CLIENT_WORLDBOOK_PASSTHROUGH": _parse_bool(db.get("CLIENT_WORLDBOOK_PASSTHROUGH"), CLIENT_WORLDBOOK_PASSTHROUGH),
+            "CLIENT_ARU_COMPONENTS_PASSTHROUGH": _parse_bool(db.get("CLIENT_ARU_COMPONENTS_PASSTHROUGH"), CLIENT_ARU_COMPONENTS_PASSTHROUGH),
             "CLIENT_SYSTEM_CAPTURE": _parse_bool(db.get("CLIENT_SYSTEM_CAPTURE"), CLIENT_SYSTEM_CAPTURE),
+            "IO_CONTEXT_INGEST_ENABLED": _parse_bool(db.get("IO_CONTEXT_INGEST_ENABLED"), IO_CONTEXT_INGEST_ENABLED),
+            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": int(db.get("IO_CONTEXT_INGEST_INTERVAL_SECONDS") or IO_CONTEXT_INGEST_INTERVAL_SECONDS),
             "CACHE_SUMMARY_MODEL":     db.get("CACHE_SUMMARY_MODEL") or str(CACHE_SUMMARY_MODEL),
             "SUMMARY_API_BASE_URL":    db.get("SUMMARY_API_BASE_URL") or str(SUMMARY_API_BASE_URL),
             "SUMMARY_API_KEY":         _mask_key(summary_key_raw),
@@ -7679,6 +7733,9 @@ async def get_client_system_diagnostic():
     return {
         "status": "ok",
         "passthrough": CLIENT_SYSTEM_PASSTHROUGH,
+        "base_passthrough": CLIENT_BASE_SYSTEM_PASSTHROUGH,
+        "worldbook_passthrough": CLIENT_WORLDBOOK_PASSTHROUGH,
+        "aru_components_passthrough": CLIENT_ARU_COMPONENTS_PASSTHROUGH,
         "capture_enabled": CLIENT_SYSTEM_CAPTURE,
         "last": _last_client_system_capture,
     }
@@ -7712,7 +7769,12 @@ async def save_settings(request: Request):
             "CACHE_PARTITION_TRIGGER": str,
             "CACHE_PARTITION_WINDOW": int,
             "CLIENT_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+            "CLIENT_BASE_SYSTEM_PASSTHROUGH": lambda v: _parse_bool(v),
+            "CLIENT_WORLDBOOK_PASSTHROUGH": lambda v: _parse_bool(v),
+            "CLIENT_ARU_COMPONENTS_PASSTHROUGH": lambda v: _parse_bool(v),
             "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
+            "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
+            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: max(0, int(v)),
             "CACHE_SUMMARY_MODEL":   str,
             "SUMMARY_API_BASE_URL":  str,
             "SUMMARY_API_KEY":       str,
