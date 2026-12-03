@@ -1760,6 +1760,36 @@ async def get_push_metadata_since(session_id: str, start_at: datetime, end_at: d
         return [r["metadata"] for r in rows]
 
 
+async def search_original_messages_readonly(query: str, session_id: str = "", limit: int = 20):
+    """Read-only original-message search. Never touches memory access timestamps."""
+    keywords = extract_search_keywords(query)
+    if not keywords:
+        return []
+    limit = max(1, min(int(limit), 50))
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        params = []
+        where = []
+        for kw in keywords[:8]:
+            params.append(kw)
+            where.append(f"content ILIKE '%' || ${len(params)} || '%'")
+        if session_id:
+            params.append(session_id)
+            session_clause = f" AND session_id = ${len(params)}"
+        else:
+            session_clause = ""
+        params.append(limit)
+        sql = f"""
+            SELECT id, session_id, role, content, created_at
+            FROM conversations
+            WHERE ({' OR '.join(where)}) {session_clause}
+            ORDER BY created_at DESC, id DESC
+            LIMIT ${len(params)}
+        """
+        rows = await conn.fetch(sql, *params)
+        return [dict(row) for row in rows]
+
+
 async def search_conversations(query: str, limit: int = 20, offset: int = 0):
     """搜索对话内容，返回匹配的session列表"""
     keywords = extract_search_keywords(query)
