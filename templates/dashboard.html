@@ -1063,6 +1063,27 @@
                 </div>
 
                 <div class="card settings-card">
+                    <h3 class="settings-group-title">经历卡 · 自动生成</h3>
+                    <p class="section-desc">只生成待审核草稿；不会自动设为 AI 可见。开关和频率可热更新。</p>
+                    <div class="settings-field settings-toggle-row">
+                        <label for="set-EXPERIENCE_CARD_AUTO_GENERATE">启用经历卡自动生成</label>
+                        <label class="toggle"><input type="checkbox" id="set-EXPERIENCE_CARD_AUTO_GENERATE"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field">
+                        <label>静默多久后开始整理（分钟）</label>
+                        <input type="number" id="set-EXPERIENCE_CARD_AUTO_SILENCE_MINUTES" class="input" min="1" max="1440">
+                    </div>
+                    <div class="settings-field">
+                        <label>后台检查频率（分钟）</label>
+                        <input type="number" id="set-EXPERIENCE_CARD_AUTO_POLL_MINUTES" class="input" min="1" max="1440">
+                    </div>
+                    <div class="settings-field">
+                        <label>单批最多读取消息数</label>
+                        <input type="number" id="set-EXPERIENCE_CARD_AUTO_BATCH_LIMIT" class="input" min="8" max="500">
+                    </div>
+                </div>
+
+                <div class="card settings-card">
                     <h3 class="settings-group-title">固定记忆 · 稳定注入</h3>
                     <p class="section-desc">仅注入你在记忆管理中手动固定的活跃记忆。最多4条、900字；默认关闭，不自动固定，也不修改历史记忆。</p>
                     <div class="settings-field settings-toggle-row">
@@ -1288,6 +1309,27 @@
                 </div>
 
                 <div class="card settings-card">
+                    <h3 class="settings-group-title">外部 / 公网入口</h3>
+                    <p class="section-desc">每个入口独立控制。关闭某一项不会连带关闭其他入口。</p>
+                    <div class="settings-field settings-toggle-row">
+                        <div><label>聊天 API /v1/chat/completions</label><small class="form-hint">Kelivo、Aru、Polaris 等标准聊天入口。</small></div>
+                        <label class="toggle"><input type="checkbox" id="set-CHAT_API_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div><label>Bark / 主动推送触发入口</label><small class="form-hint">控制 /api/push/trigger；仍受 PUSH_SECRET 鉴权。</small></div>
+                        <label class="toggle"><input type="checkbox" id="set-PUSH_TRIGGER_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div><label>旧健康 push 入口</label><small class="form-hint">/api/health/push，当前只是兼容入口，默认关闭。</small></div>
+                        <label class="toggle"><input type="checkbox" id="set-HEALTH_PUSH_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div><label>旧状态 push 入口</label><small class="form-hint">/api/status/push，当前只是兼容入口，默认关闭。</small></div>
+                        <label class="toggle"><input type="checkbox" id="set-STATUS_PUSH_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                </div>
+
+                <div class="card settings-card">
                     <h3 class="settings-group-title">客户端 System / 世界书</h3>
                     <div class="settings-field settings-toggle-row">
                         <div>
@@ -1317,9 +1359,17 @@
                         </div>
                         <label class="toggle"><input type="checkbox" id="set-CLIENT_SYSTEM_CAPTURE"><span class="toggle-slider"></span></label>
                     </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div><label>捕获最终上游结构</label><small class="form-hint">记录最近 12 次真正发送给模型的消息顺序、每块长度和生成参数；不会保存图片/base64。</small></div>
+                        <label class="toggle"><input type="checkbox" id="set-OUTBOUND_DIAGNOSTIC_CAPTURE"><span class="toggle-slider"></span></label>
+                    </div>
                     <div class="settings-field">
-                        <button class="btn btn-secondary" type="button" onclick="loadClientSystemDiagnostic()">查看最近一次客户端 System</button>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                            <button class="btn btn-secondary" type="button" onclick="loadClientSystemDiagnostic()">查看最近一次客户端 System</button>
+                            <button class="btn btn-secondary" type="button" onclick="loadOutboundDiagnostic()">查看最终上游结构</button>
+                        </div>
                         <pre id="client-system-diagnostic" style="white-space:pre-wrap;max-height:280px;overflow:auto;margin-top:10px;"></pre>
+                        <pre id="outbound-diagnostic" style="white-space:pre-wrap;max-height:420px;overflow:auto;margin-top:10px;"></pre>
                     </div>
                 </div>
 
@@ -1335,7 +1385,23 @@
                     <div class="settings-field">
                         <label>最小接收间隔（秒）</label>
                         <input type="number" id="set-IO_CONTEXT_INGEST_INTERVAL_SECONDS" class="input" min="0" step="1" placeholder="0">
-                        <small class="form-hint">0 = 不限频；例如 60 = 两批感知写入至少间隔 60 秒。当前 IO 仍只入库，不自动注入聊天。</small>
+                        <small class="form-hint">0 = 不限频；例如 60 = 两批感知写入至少间隔 60 秒。</small>
+                    </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div><label>允许生活感知进入聊天</label><small class="form-hint">与“接收 IO 数据”独立；默认关闭。开启后只注入最近状态，用户本轮明确表达永远优先。</small></div>
+                        <label class="toggle"><input type="checkbox" id="set-IO_CONTEXT_CHAT_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field">
+                        <label>生活感知最少间隔（用户轮次）</label>
+                        <input type="number" id="set-IO_CONTEXT_CHAT_EVERY_ROUNDS" class="input" min="1" max="100">
+                    </div>
+                    <div class="settings-field">
+                        <label>生活感知单次最大字符</label>
+                        <input type="number" id="set-IO_CONTEXT_CHAT_MAX_CHARS" class="input" min="200" max="4000" step="100">
+                    </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div><label>Shadow Mind 规则观察</label><small class="form-hint">零模型状态层；关闭不会影响普通聊天、IO 入库或经历卡。</small></div>
+                        <label class="toggle"><input type="checkbox" id="set-SHADOW_MIND_RULES_ENABLED"><span class="toggle-slider"></span></label>
                     </div>
                 </div>
 
