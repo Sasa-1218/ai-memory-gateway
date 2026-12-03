@@ -69,7 +69,8 @@ from continuity_memory import (
     init_continuity_tables, list_diary_entries, create_diary_entry,
     update_diary_entry, parse_explicit_dated_summary_sections,
     import_explicit_summary_sections, list_topic_cards, upsert_topic_card,
-    list_todos, upsert_todo, build_continuity_context,
+    list_todos, upsert_todo, build_continuity_context, list_versions,
+    restore_version,
 )
 
 # ============================================================
@@ -8236,6 +8237,96 @@ def _parse_bool(val, fallback=False) -> bool:
     if isinstance(val, bool):
         return val
     return str(val).lower() in ("true", "1", "yes")
+
+
+@app.get("/api/continuity/diary")
+async def api_list_diary(start: str = "", end: str = "", limit: int = 200, status: str = "active"):
+    return {"items": await list_diary_entries(start or None, end or None, limit, status)}
+
+@app.post("/api/continuity/diary")
+async def api_create_diary(request: Request):
+    try:
+        return {"item": await create_diary_entry(await request.json())}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.put("/api/continuity/diary/{entry_id}")
+async def api_update_diary(entry_id: int, request: Request):
+    body=await request.json()
+    try:
+        item=await update_diary_entry(entry_id,body,str(body.get("reason") or "manual_edit"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not item: raise HTTPException(status_code=404, detail="diary_not_found")
+    return {"item":item}
+
+@app.get("/api/continuity/topics")
+async def api_list_topics(status: str = "", limit: int = 200):
+    return {"items": await list_topic_cards(status or None,limit)}
+
+@app.post("/api/continuity/topics")
+async def api_upsert_topic(request: Request):
+    body=await request.json()
+    try:
+        return {"item":await upsert_topic_card(body,str(body.get("reason") or "manual_update"))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.get("/api/continuity/todos")
+async def api_list_todos(status: str = "", limit: int = 300):
+    return {"items": await list_todos(status or None,limit)}
+
+@app.post("/api/continuity/todos")
+async def api_upsert_todo(request: Request):
+    body=await request.json()
+    try:
+        return {"item":await upsert_todo(body,str(body.get("reason") or "manual_update"))}
+    except (ValueError,TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.get("/api/continuity/{kind}/{item_id}/versions")
+async def api_continuity_versions(kind: str,item_id: int,limit: int = 50):
+    try:
+        return {"items":await list_versions(kind,item_id,limit)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/api/continuity/{kind}/{item_id}/restore/{version}")
+async def api_continuity_restore(kind: str,item_id: int,version: int,request: Request):
+    body=await request.json()
+    if str(body.get("confirm") or "") != "确认恢复版本":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    try:
+        item=await restore_version(kind,item_id,version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not item: raise HTTPException(status_code=404, detail="version_or_item_not_found")
+    return {"item":item}
+
+@app.get("/api/continuity/context-preview")
+async def api_continuity_context_preview():
+    text=await build_continuity_context(
+        recent_days=CONTINUITY_RECENT_DAYS,max_chars=CONTINUITY_MAX_CHARS,
+        include_topics=CONTINUITY_INCLUDE_TOPICS,include_todos=CONTINUITY_INCLUDE_TODOS)
+    return {"enabled":CONTINUITY_CONTEXT_ENABLED,"chars":len(text),"text":text}
+
+@app.post("/api/continuity/summary-import/preview")
+async def api_continuity_summary_import_preview():
+    sid=get_active_session_id()
+    state=await get_session_cache_state(sid)
+    sections=parse_explicit_dated_summary_sections(state.get("summary_parts") or [])
+    return {"session_id":sid,"count":len(sections),"sections":sections[:200],
+            "note":"只识别明确日期标题；不会猜来源消息ID；预览不写数据库。"}
+
+@app.post("/api/continuity/summary-import/execute")
+async def api_continuity_summary_import_execute(request: Request):
+    body=await request.json()
+    if str(body.get("confirm") or "") != "确认导入日历":
+        raise HTTPException(status_code=400,detail="confirmation_required")
+    sid=get_active_session_id()
+    state=await get_session_cache_state(sid)
+    result=await import_explicit_summary_sections(sid,state.get("summary_parts") or [],CACHE_SUMMARY_MODEL)
+    return {"status":"ok",**result}
 
 
 @app.get("/api/settings")
