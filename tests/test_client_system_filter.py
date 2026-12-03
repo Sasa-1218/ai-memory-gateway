@@ -1,6 +1,7 @@
 from client_system_filter import (
     filter_client_system_text,
     split_client_system_text,
+    summarize_client_system_messages,
 )
 
 SAMPLE = """你是客户端基础提示。
@@ -53,3 +54,19 @@ def test_base_and_components_are_independently_switchable():
         allow_aru_components=True,
     )
     assert components_only.startswith("Aru 可在回复正文中呈现原生交互组件")
+
+
+def test_flattened_system_is_not_mislabelled_as_single_persona_source():
+    diag = summarize_client_system_messages([
+        {"role": "system", "content": "一整段已经被客户端揉平的规则和设定"}
+    ])
+    assert diag["classification"] == "flattened_source_not_separable"
+    assert diag["unclassified_chars"] > 0
+    assert any("无法还原" in note for note in diag["notes"])
+
+
+def test_known_markers_are_partial_not_overconfident_classification():
+    diag = summarize_client_system_messages([{"role": "system", "content": SAMPLE}])
+    assert diag["classification"] == "partially_split_by_known_markers"
+    assert diag["world_lore_subtype"] == "present_but_persistent_vs_keyword_unknown"
+    assert diag["world_lore_chars"] > 0

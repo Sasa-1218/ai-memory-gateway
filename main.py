@@ -66,12 +66,26 @@ from client_system_filter import (
     filter_client_system_messages,
     summarize_client_system_messages,
 )
+from context_diagnostics import (
+    build_context_ledger,
+    content_text as diagnostic_content_text,
+    messages_chars as diagnostic_messages_chars,
+    normalize_provider_usage,
+    summarize_client_request_fields,
+)
 from continuity_memory import (
     init_continuity_tables, list_diary_entries, create_diary_entry,
     update_diary_entry, parse_explicit_dated_summary_sections,
     import_explicit_summary_sections, list_topic_cards, upsert_topic_card,
-    list_todos, upsert_todo, build_continuity_context, list_versions,
+    list_todos, upsert_todo, build_continuity_context, build_continuity_context_diagnostics, list_versions,
     restore_version,
+)
+from calendar_content import (
+    init_calendar_content_tables, list_letters, import_letters, import_quotes,
+    list_daily_quote_assignments,
+)
+from rora_prompt import (
+    PERSONALITY_CORE_MARKER, PERSONALITY_CORE_VERSION, strengthen_rora_prompt,
 )
 
 # ============================================================
@@ -382,15 +396,9 @@ def _env_float(key: str, default: float) -> float:
 EXPERIENCE_CARD_AUTO_GENERATE = os.getenv(
     "EXPERIENCE_CARD_AUTO_GENERATE", "false"
 ).lower() == "true"
-EXPERIENCE_CARD_AUTO_SILENCE_MINUTES = _env_int(
-    "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES", 180
-)
-EXPERIENCE_CARD_AUTO_POLL_MINUTES = _env_int(
-    "EXPERIENCE_CARD_AUTO_POLL_MINUTES", 10
-)
-EXPERIENCE_CARD_AUTO_BATCH_LIMIT = _env_int(
-    "EXPERIENCE_CARD_AUTO_BATCH_LIMIT", 100
-)
+EXPERIENCE_CARD_AUTO_SILENCE_MINUTES = 180
+EXPERIENCE_CARD_AUTO_POLL_MINUTES = 1440
+EXPERIENCE_CARD_AUTO_BATCH_LIMIT = 100
 
 # Approved-experience chat recall is optional; default is OFF.
 EXPERIENCE_RECALL_ENABLED = os.getenv("EXPERIENCE_RECALL_ENABLED", "false").lower() == "true"
@@ -506,16 +514,16 @@ def load_system_prompt():
                 return content
     except FileNotFoundError:
         pass
-    print("ℹ️  未找到 system_prompt.txt 或文件为空，将不注入 system prompt")
+    print("ℹ️  网关本地 system_prompt.txt：0 字；客户端 System Prompt 按每次请求单独诊断")
     return ""
 
 
 SYSTEM_PROMPT = load_system_prompt()
 _DEFAULT_SYSTEM_PROMPT = SYSTEM_PROMPT  # 保留文件原始版本
 if SYSTEM_PROMPT:
-    print(f"✅ 人设已加载，长度：{len(SYSTEM_PROMPT)} 字符")
+    print(f"✅ 网关本地 System Prompt：{len(SYSTEM_PROMPT)} 字")
 else:
-    print("ℹ️  无人设，纯转发模式")
+    print("ℹ️  网关本地 System Prompt：0 字；客户端 System Prompt：按请求透传设置处理")
 
 # System Prompt 缓存（支持设置面板热更新）
 _cached_system_prompt = None
@@ -562,6 +570,7 @@ async def lifespan(app: FastAPI):
         try:
             await init_tables()
             await init_continuity_tables()
+            await init_calendar_content_tables()
             await ensure_token_usage_table()
             count = await get_all_memories_count()
             print(f"✅ 记忆系统已启动，当前记忆数量：{count}")
@@ -569,6 +578,20 @@ async def lifespan(app: FastAPI):
             # 从数据库恢复面板配置（重启后保持Dashboard修改过的值）
             try:
                 db_cfg = await get_all_gateway_config()
+                # Preserve the full existing prompt, then add the personality core once.
+                # This migration is reversible and never replaces relationship/history facts.
+                _prompt_migration_key = "RORA_PERSONALITY_CORE_MIGRATION"
+                _current_prompt = str(db_cfg.get("systemPrompt") or _DEFAULT_SYSTEM_PROMPT or "").strip()
+                if (_current_prompt and PERSONALITY_CORE_MARKER not in _current_prompt
+                        and db_cfg.get(_prompt_migration_key) != PERSONALITY_CORE_VERSION):
+                    await set_gateway_config("RORA_SYSTEM_PROMPT_BACKUP_2026_12_03", _current_prompt)
+                    _strengthened_prompt = strengthen_rora_prompt(_current_prompt)
+                    await set_gateway_config("systemPrompt", _strengthened_prompt)
+                    await set_gateway_config(_prompt_migration_key, PERSONALITY_CORE_VERSION)
+                    db_cfg["systemPrompt"] = _strengthened_prompt
+                    db_cfg[_prompt_migration_key] = PERSONALITY_CORE_VERSION
+                    invalidate_system_prompt_cache()
+                    print("[rora-prompt] personality core applied with rollback backup", flush=True)
                 # Continuity v2: the intended product mode is automatic.
                 # Apply once for existing deployments, then respect any later manual changes.
                 _continuity_migration_key = "CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED"
@@ -599,9 +622,9 @@ async def lifespan(app: FastAPI):
                         "MEMORY_ENABLED": lambda v: _parse_bool(v),
                         "MAX_MEMORIES_INJECT": int, "MEMORY_EXTRACT_INTERVAL": int,
                         "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
-                        "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(1, int(v)),
-                        "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(1, int(v)),
-                        "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 500)),
+                        "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: 180,
+                        "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: 1440,
+                        "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: 100,
                         "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
                         "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
                         "MEMORY_QUERY_ALIASES_JSON": str,
@@ -1076,24 +1099,15 @@ def _first_reported(*values):
 
 
 def _diagnostic_content_text(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            str(item.get("text") or "")
-            for item in content
-            if isinstance(item, dict) and item.get("type") == "text"
-        )
-    if content is None:
-        return ""
-    return str(content)
+    return diagnostic_content_text(content)
 
 
 def _capture_outbound_diagnostic(request: Request, body: dict, cache_diag: dict,
-                                 client_system_segments: dict | None = None) -> None:
+                                 client_system_segments: dict | None = None,
+                                 incoming_fields: dict | None = None) -> str | None:
     """Capture final provider-bound structure without image/base64 payloads."""
     if not OUTBOUND_DIAGNOSTIC_CAPTURE:
-        return
+        return None
     messages = body.get("messages") or []
     rows = []
     for index, message in enumerate(messages):
@@ -1115,7 +1129,9 @@ def _capture_outbound_diagnostic(request: Request, body: dict, cache_diag: dict,
     ):
         if key in body:
             params[key] = body.get(key)
+    diagnostic_id = str(uuid.uuid4())
     item = {
+        "diagnostic_id": diagnostic_id,
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "user_agent": request.headers.get("user-agent", ""),
         "client_name": request.headers.get("x-client-name", ""),
@@ -1128,10 +1144,27 @@ def _capture_outbound_diagnostic(request: Request, body: dict, cache_diag: dict,
         "current_user_index": max(
             (row["index"] for row in rows if row["role"] == "user"), default=None
         ),
+        "context_ledger": build_context_ledger(
+            body, cache_diag or {}, incoming_fields or {},
+        ),
+        "provider_usage": None,
     }
     _outbound_diagnostic_history.append(item)
     if len(_outbound_diagnostic_history) > 12:
         del _outbound_diagnostic_history[:-12]
+    return diagnostic_id
+
+
+def _attach_outbound_usage(diagnostic_id: str | None, usage: dict | None) -> None:
+    if not diagnostic_id:
+        return
+    provider = _api_provider_label(API_BASE_URL)
+    normalized = normalize_provider_usage(usage, provider)
+    for item in reversed(_outbound_diagnostic_history):
+        if item.get("diagnostic_id") == diagnostic_id:
+            item["provider_usage"] = normalized
+            item["usage_received_at"] = datetime.now(timezone.utc).isoformat()
+            return
 
 
 def _log_cache_build_diag(diag: dict):
@@ -1143,6 +1176,8 @@ def _log_cache_build_diag(diag: dict):
         f"model={diag.get('actual_model', 'unknown')} | "
         f"mode={diag.get('mode', 'unknown')} | "
         f"session_hash={diag.get('session_hash', 'unknown')} | "
+        f"gateway_local={diag.get('gateway_local_prompt_chars', 'not_reported')}字 | "
+        f"client_system_received={diag.get('client_system_received_chars', 'not_reported')}字 | "
         f"client_system={diag.get('client_system_count', 'not_reported')}条/"
         f"{diag.get('client_system_chars', 'not_reported')}字/"
         f"hash={diag.get('client_system_hash', 'not_reported')} | "
@@ -1155,9 +1190,11 @@ def _log_cache_build_diag(diag: dict):
         f"a_start_round={diag.get('a_start_round', 'not_reported')} | "
         f"A={diag.get('a_rounds', 'not_applicable')}轮/"
         f"{diag.get('a_messages', 'not_applicable')}条/"
+        f"{diag.get('a_chars', 'not_applicable')}字/"
         f"hash={diag.get('a_hash', 'not_applicable')} | "
         f"B={diag.get('b_rounds', 'not_applicable')}轮/"
         f"{diag.get('b_messages', 'not_applicable')}条/"
+        f"{diag.get('b_chars', 'not_applicable')}字/"
         f"hash={diag.get('b_hash', 'not_applicable')} | "
         f"rotation_count={diag.get('rotation_count', 'not_reported')} | "
         f"constructed_breakpoints={diag.get('constructed_breakpoints', 'not_reported')} | "
@@ -2336,9 +2373,11 @@ async def build_partitioned_messages(
             "mode": "partitioned",
             "a_rounds": len(a_round_groups),
             "a_messages": len(cleaned_a),
+            "a_chars": diagnostic_messages_chars(cleaned_a),
             "a_hash": _short_hash_value(cleaned_a),
             "b_rounds": b_rounds_count,
             "b_messages": len(b_cleaned),
+            "b_chars": diagnostic_messages_chars(b_cleaned),
             "b_hash": _short_hash_value(b_cleaned),
             "constructed_breakpoints": _count_cache_breakpoints(result),
         })
@@ -2432,6 +2471,7 @@ async def _build_basic_cached(
             "b_hash": "not_applicable",
             "constructed_breakpoints": _count_cache_breakpoints(result),
             "history_messages": len(history),
+            "history_chars": diagnostic_messages_chars(h_cleaned),
             "history_hash": _short_hash_value([{k: v for k, v in msg.items() if k != 'created_at'} for msg in history]),
         })
     return result
@@ -5242,10 +5282,20 @@ async def chat_completions(request: Request):
     
     body = await request.json()
     messages = body.get("messages", [])
+    incoming_client_fields = summarize_client_request_fields(body)
 
     # ---------- 客户端system诊断（可只捕获、不注入） ----------
     raw_client_system_msgs = [m for m in messages if m.get("role") == "system"]
     client_system_segments = summarize_client_system_messages(raw_client_system_msgs)
+    print(
+        "🧭 客户端 System 来源诊断: "
+        f"messages={client_system_segments.get('message_count', 0)} | "
+        f"classification={client_system_segments.get('classification')} | "
+        f"unclassified={client_system_segments.get('unclassified_chars', 0)}字 | "
+        f"world_lore={client_system_segments.get('world_lore_chars', 0)}字 | "
+        f"aru_components={client_system_segments.get('aru_component_chars', 0)}字",
+        flush=True,
+    )
     if CLIENT_SYSTEM_CAPTURE and raw_client_system_msgs:
         parts = []
         for m in raw_client_system_msgs:
@@ -5304,6 +5354,12 @@ async def chat_completions(request: Request):
         "api_provider": _api_provider_label(API_BASE_URL),
         "mode": "legacy",
         "session_hash": _short_hash_text(session_id),
+        "gateway_local_prompt_chars": len(base_system_prompt or ""),
+        "gateway_local_prompt_hash": _short_hash_text(base_system_prompt or ""),
+        "client_system_received_chars": sum(
+            len(_diagnostic_content_text(m.get("content")))
+            for m in raw_client_system_msgs
+        ),
     }
     
     # ---------- 临时干净测试模式 ----------
@@ -5313,6 +5369,11 @@ async def chat_completions(request: Request):
         cache_diag.update({
             "mode": "debug_fresh",
             "session_hash": _short_hash_text(session_id),
+            "client_system_count": len(raw_client_system_msgs),
+            "client_system_chars": sum(
+                len(_diagnostic_content_text(m.get("content")))
+                for m in raw_client_system_msgs
+            ),
         })
         print(
             f"🧪 临时干净会话: client_messages={len(messages)} | "
@@ -5449,6 +5510,8 @@ async def chat_completions(request: Request):
             allow_world_lore=CLIENT_WORLDBOOK_PASSTHROUGH,
             allow_aru_components=CLIENT_ARU_COMPONENTS_PASSTHROUGH,
         )
+        cache_diag["client_system_count"] = len(filtered_client_system)
+        cache_diag["client_system_chars"] = diagnostic_messages_chars(filtered_client_system)
         messages = filtered_client_system + [m for m in messages if m.get("role") != "system"]
         memory_block = ""
         experience_text = ""
@@ -5524,7 +5587,6 @@ async def chat_completions(request: Request):
     if CACHE_PARTITION_ENABLED and not _is_anthropic_model(model):
         _strip_cache_control(body.get("messages", []))
     cache_diag["sent_breakpoints"] = _count_cache_breakpoints(body.get("messages", []))
-    _capture_outbound_diagnostic(request, body, cache_diag, client_system_segments)
     _log_cache_build_diag(cache_diag)
     for _diag_msg in reversed(body.get("messages", [])):
         if _diag_msg.get("role") == "user":
@@ -5564,10 +5626,16 @@ async def chat_completions(request: Request):
     debug_keys = {k: v for k, v in body.items() if k in ('reasoning_effort', 'google', 'reasoning')}
     if debug_keys:
         print(f"📡 推理字段: {debug_keys}", flush=True)
+
+    # Snapshot the exact provider-bound shape after all parameter injection.
+    # The diagnostic helper is read-only and never changes the request.
+    outbound_diagnostic_id = _capture_outbound_diagnostic(
+        request, body, cache_diag, client_system_segments, incoming_client_fields,
+    )
     
     if is_stream:
         return StreamingResponse(
-            stream_and_capture(headers, body, session_id, user_message, model, original_messages, skip_conversation_log, tool_messages, cache_diag=cache_diag, user_content=user_content),
+            stream_and_capture(headers, body, session_id, user_message, model, original_messages, skip_conversation_log, tool_messages, cache_diag=cache_diag, user_content=user_content, outbound_diagnostic_id=outbound_diagnostic_id),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache, no-transform",
@@ -5589,7 +5657,9 @@ async def chat_completions(request: Request):
         if response.status_code == 200:
             await _record_operational_success_safe("upstream_chat")
             resp_data = response.json()
-            _log_usage_diag("NonStream", resp_data.get("usage") if isinstance(resp_data, dict) else None)
+            response_usage = resp_data.get("usage") if isinstance(resp_data, dict) else None
+            _log_usage_diag("NonStream", response_usage)
+            _attach_outbound_usage(outbound_diagnostic_id, response_usage)
             assistant_msg = ""
             assistant_tool_calls = None
             assistant_reasoning = None
@@ -5621,7 +5691,7 @@ async def chat_completions(request: Request):
         return JSONResponse(status_code=response.status_code, content=response.json())
 
 
-async def stream_and_capture(headers: dict, body: dict, session_id: str, user_message: str, model: str, original_messages: list = None, skip_conversation_log: bool = False, tool_messages: list = None, cache_diag: dict | None = None, user_content=None):
+async def stream_and_capture(headers: dict, body: dict, session_id: str, user_message: str, model: str, original_messages: list = None, skip_conversation_log: bool = False, tool_messages: list = None, cache_diag: dict | None = None, user_content=None, outbound_diagnostic_id: str | None = None):
     """流式转发入口：代理/网络在首包前失败时自动重试，避免 200 后异常断流变成 Cloudflare 520。"""
     retryable_errors = (
         httpx.ProxyError,
@@ -5647,6 +5717,7 @@ async def stream_and_capture(headers: dict, body: dict, session_id: str, user_me
                 tool_messages,
                 cache_diag,
                 user_content,
+                outbound_diagnostic_id,
             ):
                 yielded_any = True
                 yield chunk
@@ -5694,7 +5765,7 @@ async def stream_and_capture(headers: dict, body: dict, session_id: str, user_me
             )
             raise
 
-async def _stream_and_capture_impl(headers: dict, body: dict, session_id: str, user_message: str, model: str, original_messages: list = None, skip_conversation_log: bool = False, tool_messages: list = None, cache_diag: dict | None = None, user_content=None):
+async def _stream_and_capture_impl(headers: dict, body: dict, session_id: str, user_message: str, model: str, original_messages: list = None, skip_conversation_log: bool = False, tool_messages: list = None, cache_diag: dict | None = None, user_content=None, outbound_diagnostic_id: str | None = None):
     """流式响应 + 捕获完整回复（原始字节透传，确保SSE格式和thinking数据完整）"""
     full_response = []
     full_reasoning = []
@@ -5939,6 +6010,7 @@ async def _stream_and_capture_impl(headers: dict, body: dict, session_id: str, u
             asyncio.create_task(save_token_usage(session_id, model, pt, ct, tt))
             print(f"📊 Stream Token: {pt} + {ct} = {tt}")
         _log_usage_diag("Stream", stream_usage)
+        _attach_outbound_usage(outbound_diagnostic_id, stream_usage)
     else:
         _log_usage_diag("Stream", None)
     
@@ -8563,10 +8635,10 @@ async def api_continuity_organize_now():
 
 @app.get("/api/continuity/context-preview")
 async def api_continuity_context_preview():
-    text=await build_continuity_context(
+    preview=await build_continuity_context_diagnostics(
         recent_days=CONTINUITY_RECENT_DAYS,max_chars=CONTINUITY_MAX_CHARS,
         include_topics=CONTINUITY_INCLUDE_TOPICS,include_todos=CONTINUITY_INCLUDE_TODOS)
-    return {"enabled":CONTINUITY_CONTEXT_ENABLED,"chars":len(text),"text":text}
+    return {"enabled":CONTINUITY_CONTEXT_ENABLED,**preview}
 
 @app.post("/api/continuity/summary-import/preview")
 async def api_continuity_summary_import_preview():
@@ -8585,6 +8657,68 @@ async def api_continuity_summary_import_execute(request: Request):
     state=await get_session_cache_state(sid)
     result=await import_explicit_summary_sections(sid,state.get("summary_parts") or [],CACHE_SUMMARY_MODEL)
     return {"status":"ok",**result}
+
+
+@app.get("/api/calendar/letters")
+async def api_calendar_letters(start: str = "", end: str = "", limit: int = 500):
+    return {"items": await list_letters(start or None, end or None, limit)}
+
+
+@app.post("/api/calendar/letters/import")
+async def api_calendar_letters_import(request: Request):
+    body = await request.json()
+    if str(body.get("confirm") or "") != "确认导入信件":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    try:
+        return {"status": "ok", **await import_letters(body.get("items"))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/calendar/daily-quotes/import")
+async def api_calendar_quotes_import(request: Request):
+    body = await request.json()
+    if str(body.get("confirm") or "") != "确认导入每天一句话":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    try:
+        return {"status": "ok", **await import_quotes(body.get("items"))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/calendar/daily-quotes")
+async def api_calendar_quotes(start: str, end: str):
+    try:
+        return {"items": await list_daily_quote_assignments(start, end)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/system-prompt/personality-core")
+async def api_personality_core_status():
+    current = await get_gateway_config("systemPrompt", "")
+    backup = await get_gateway_config("RORA_SYSTEM_PROMPT_BACKUP_2026_12_03", "")
+    return {
+        "version": PERSONALITY_CORE_VERSION,
+        "applied": PERSONALITY_CORE_MARKER in str(current or ""),
+        "rollback_available": bool(backup),
+        "current_chars": len(str(current or "")),
+        "backup_chars": len(str(backup or "")),
+    }
+
+
+@app.post("/api/system-prompt/personality-core/rollback")
+async def api_personality_core_rollback(request: Request):
+    body = await request.json()
+    if str(body.get("confirm") or "") != "确认恢复旧人设":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    backup = await get_gateway_config("RORA_SYSTEM_PROMPT_BACKUP_2026_12_03", "")
+    if not backup:
+        raise HTTPException(status_code=404, detail="prompt_backup_not_found")
+    await set_gateway_config("systemPrompt", backup)
+    await set_gateway_config("RORA_PERSONALITY_CORE_MIGRATION", "rolled_back")
+    invalidate_system_prompt_cache()
+    return {"status": "ok", "restored_chars": len(backup)}
 
 
 @app.get("/api/settings")
@@ -8713,8 +8847,11 @@ async def get_outbound_diagnostic():
 @app.get("/api/client-system-diagnostic")
 async def get_client_system_diagnostic():
     """Return only the most recently captured client system payload."""
+    gateway_local_prompt = await get_system_prompt()
     return {
         "status": "ok",
+        "gateway_local_chars": len(gateway_local_prompt or ""),
+        "gateway_local_hash": _short_hash_text(gateway_local_prompt or ""),
         "passthrough": CLIENT_SYSTEM_PASSTHROUGH,
         "base_passthrough": CLIENT_BASE_SYSTEM_PASSTHROUGH,
         "worldbook_passthrough": CLIENT_WORLDBOOK_PASSTHROUGH,
@@ -8745,9 +8882,9 @@ async def save_settings(request: Request):
             "MAX_MEMORIES_INJECT":   int,
             "MEMORY_EXTRACT_INTERVAL": int,
             "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
-            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(1, int(v)),
-            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(1, int(v)),
-            "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 500)),
+            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: 180,
+            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: 1440,
+            "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: 100,
             "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
             "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
             "MEMORY_QUERY_ALIASES_JSON": str,
@@ -8930,7 +9067,10 @@ async def push_status_data(data: StatusData):
 if __name__ == "__main__":
     import uvicorn
     print(f"🚀 AI Memory Gateway 启动中... 端口 {PORT}")
-    print(f"📝 人设长度：{len(SYSTEM_PROMPT)} 字符")
+    print(
+        f"📝 网关本地 System Prompt：{len(SYSTEM_PROMPT)} 字；"
+        "客户端 System Prompt：按请求透传设置与诊断记录处理"
+    )
     print(f"🤖 默认模型：{DEFAULT_MODEL}")
     print(f"🔗 API 地址：{API_BASE_URL}")
     print(f"🧠 记忆系统：{'开启' if MEMORY_ENABLED else '关闭'}")

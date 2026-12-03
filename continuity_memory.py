@@ -1,4 +1,4 @@
-"""Calendar diary, topic cards and unified todos.
+"""Summary date indexes, shared topic cards and unified todos.
 
 Independent from semantic memories/experience cards. No automatic old-summary
 rewrite and no guessed source message ids.
@@ -326,28 +326,49 @@ async def restore_version(kind: str, item_id: int, version: int):
           _ids(snap.get("diary_entry_ids")))
         return _todo(r)
 
-async def build_continuity_context(recent_days=2,max_chars=3500,include_topics=True,include_todos=True):
+async def build_continuity_context_diagnostics(recent_days=2,max_chars=3500,include_topics=True,include_todos=True):
     recent_days=max(0,min(int(recent_days),30));max_chars=max(0,min(int(max_chars),20000))
-    if not max_chars:return ""
     today=datetime.now(timezone(timedelta(hours=8))).date()
-    diaries=await list_diary_entries(today-timedelta(days=recent_days),today,50)
+    start=today-timedelta(days=max(0,recent_days-1)) if recent_days else None
+    summaries=await list_diary_entries(start,today,100) if start else []
     topics=await list_topic_cards("active",30) if include_topics else []
     todos=((await list_todos("pending",60))+(await list_todos("needs_confirmation",30))) if include_todos else []
-    blocks=[]
-    if diaries:
-      lines=[]
-      for x in reversed(diaries):
-        d=x["date_start"]+("至"+x["date_end"] if x["date_end"]!=x["date_start"] else "")
-        lines.append("- "+d+("｜"+x["title"] if x["title"] else "")+": "+x["content"])
-      blocks.append("<近期日历日记>\n"+"\n".join(lines)+"\n</近期日历日记>")
-    if topics:
-      blocks.append("<持续主题当前状态>\n"+"\n".join("- "+x["title"]+"："+(x["current_state"] or x["background"])+
-        ("；下一步："+"、".join(x["next_steps"]) if x["next_steps"] else "") for x in topics)+"\n</持续主题当前状态>")
-    if todos:
-      blocks.append("<待办与待确认>\n"+"\n".join("- ["+x["status"]+"] "+x["title"]+("："+x["details"] if x["details"] else "") for x in todos)+"\n</待办与待确认>")
-    head="<连续记忆上下文>\n以下背景低于用户本轮原话；有冲突时以本轮原话为准。\n";tail="\n</连续记忆上下文>"
-    chosen=[];used=len(head)+len(tail)
-    for b in blocks:
-      extra=len(b)+(2 if chosen else 0)
-      if used+extra<=max_chars:chosen.append(b);used+=extra
-    return head+"\n\n".join(chosen)+tail if chosen else ""
+    candidates=[]
+    for x in reversed(summaries):
+      d=x["date_start"]+("至"+x["date_end"] if x["date_end"]!=x["date_start"] else "")
+      candidates.append(("summary",x.get("id"),"- "+d+("｜"+x["title"] if x["title"] else "")+": "+x["content"],d))
+    for x in topics:
+      candidates.append(("topic",x.get("id"),"- "+x["title"]+"："+(x["current_state"] or x["background"])+
+        ("；下一步："+"、".join(x["next_steps"]) if x["next_steps"] else ""),None))
+    for x in todos:
+      candidates.append(("todo",x.get("id"),"- ["+x["status"]+"] "+x["title"]+("："+x["details"] if x["details"] else ""),None))
+    head="<连续记忆上下文>\n以下背景低于用户本轮原话；有冲突时以本轮原话为准。\n"
+    tail="\n</连续记忆上下文>"
+    used=len(head)+len(tail); selected=[]; omitted=[]
+    for kind,item_id,line,date_label in candidates:
+      extra=len(line)+1
+      if max_chars and used+extra<=max_chars:
+        selected.append((kind,item_id,line,date_label));used+=extra
+      else:
+        omitted.append({"kind":kind,"id":item_id,"reason":"character_budget" if max_chars else "context_disabled"})
+    grouped=[]
+    labels=(("summary","近期连续摘要"),("topic","持续主题当前状态"),("todo","待办与待确认"))
+    for kind,label in labels:
+      lines=[x[2] for x in selected if x[0]==kind]
+      if lines:grouped.append("<"+label+">\n"+"\n".join(lines)+"\n</"+label+">")
+    text=head+"\n\n".join(grouped)+tail if grouped else ""
+    dates=[]
+    for _,_,_,value in selected:
+      if value and value not in dates:dates.append(value)
+    return {
+      "text":text,"chars":len(text),"estimated_tokens":(len(text)+3)//4,
+      "beijing_today":today.isoformat(),"window_start":start.isoformat() if start else None,
+      "window_end":today.isoformat(),"requested_days":recent_days,"included_dates":dates,
+      "selected":[{"kind":x[0],"id":x[1],"chars":len(x[2])} for x in selected],
+      "omitted":omitted,"candidate_counts":{"summary":len(summaries),"topic":len(topics),"todo":len(todos)},
+    }
+
+
+async def build_continuity_context(recent_days=2,max_chars=3500,include_topics=True,include_todos=True):
+    result=await build_continuity_context_diagnostics(recent_days,max_chars,include_topics,include_todos)
+    return result["text"]

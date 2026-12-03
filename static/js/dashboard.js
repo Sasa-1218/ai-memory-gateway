@@ -3839,7 +3839,7 @@ function updateBackfillProgress(done, total) {
 
 
 // ============================================
-// 日历日记 / 信息卡 / 待办
+// 连续摘要日期索引 / 话题池 / 待办
 // ============================================
 function continuityEscape(value) { return escapeHtml(String(value ?? '')); }
 
@@ -3853,6 +3853,9 @@ async function continuityJson(url, options={}) {
 let _continuityDiaryItems = [];
 let _continuityCalendarMonth = null;
 let _continuitySelectedDate = null;
+let _calendarLayer = 'summary';
+let _calendarLetters = [];
+let _calendarQuotes = [];
 
 function _beijingTodayYmd() {
     return new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -3869,6 +3872,50 @@ function _diaryCoversDate(entry, ymd) {
     const end=String(entry.date_end||entry.date_start||'');
     return !!start && start<=ymd && ymd<=end;
 }
+function _calendarMonthRange() {
+    const base=_continuityCalendarMonth||_parseYmd(_beijingTodayYmd());
+    const y=base.getUTCFullYear(),m=base.getUTCMonth();
+    const start=new Date(Date.UTC(y,m,1));
+    const end=new Date(Date.UTC(y,m+1,0));
+    return {start:_ymdUTC(start),end:_ymdUTC(end)};
+}
+function _calendarItemsForDate(ymd) {
+    if(_calendarLayer==='letters') return _calendarLetters.filter(x=>x.display_date===ymd);
+    if(_calendarLayer==='quotes') return _calendarQuotes.filter(x=>x.display_date===ymd);
+    return _continuityDiaryItems.filter(x=>_diaryCoversDate(x,ymd));
+}
+async function loadCalendarLayerContent(render=true) {
+    if(_calendarLayer==='summary') {
+        if(render){renderContinuityCalendar();renderContinuitySelectedDay();}
+        return;
+    }
+    const range=_calendarMonthRange();
+    try {
+        if(_calendarLayer==='letters') {
+            const data=await continuityJson('/api/calendar/letters?start='+range.start+'&end='+range.end+'&limit=500');
+            _calendarLetters=data.items||[];
+        } else {
+            const data=await continuityJson('/api/calendar/daily-quotes?start='+range.start+'&end='+range.end);
+            _calendarQuotes=data.items||[];
+        }
+    } catch(e) {
+        const el=document.getElementById('continuityPreview');
+        if(el) el.textContent='日历内容读取失败：'+e.message;
+    }
+    if(render){renderContinuityCalendar();renderContinuitySelectedDay();}
+}
+async function selectCalendarLayer(layer) {
+    if(!['summary','letters','quotes'].includes(layer)) return;
+    _calendarLayer=layer;
+    ['summary','letters','quotes'].forEach(name=>{
+        const id='calendarLayer'+name[0].toUpperCase()+name.slice(1);
+        document.getElementById(id)?.classList.toggle('active',name===layer);
+    });
+    const hints={summary:'点左侧日期查看当天被摘要记录下来的内容。',letters:'点左侧日期查看林星遥写给你的信。',quotes:'一句话在当前轮转周期内固定；所有句子都会依次出现一遍，再进入下一次随机轮转。'};
+    const hint=document.getElementById('calendarLayerDetailHint');
+    if(hint) hint.textContent=hints[layer];
+    await loadCalendarLayerContent(true);
+}
 function changeContinuityYear(delta) {
     if(!_continuityCalendarMonth) {
         const d=_parseYmd(_beijingTodayYmd());
@@ -3878,7 +3925,7 @@ function changeContinuityYear(delta) {
         _continuityCalendarMonth.getUTCFullYear()+delta,
         _continuityCalendarMonth.getUTCMonth(),1
     ));
-    renderContinuityCalendar();
+    loadCalendarLayerContent(true);
 }
 function selectContinuityMonth(monthIndex) {
     if(!_continuityCalendarMonth) {
@@ -3886,7 +3933,7 @@ function selectContinuityMonth(monthIndex) {
         _continuityCalendarMonth=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1));
     }
     _continuityCalendarMonth=new Date(Date.UTC(_continuityCalendarMonth.getUTCFullYear(),monthIndex,1));
-    renderContinuityCalendar();
+    loadCalendarLayerContent(true);
 }
 function selectContinuityDate(ymd) {
     _continuitySelectedDate=ymd;
@@ -3918,14 +3965,14 @@ function renderContinuityCalendar() {
     for(let i=0;i<42;i++){
         const date=new Date(start.getTime()+i*86400000);
         const ymd=_ymdUTC(date);
-        const items=_continuityDiaryItems.filter(x=>_diaryCoversDate(x,ymd));
+        const items=_calendarItemsForDate(ymd);
         const cls=['summary-day'];
         if(date.getUTCMonth()!==m) cls.push('is-other');
         if(ymd===today) cls.push('is-today');
         if(ymd===_continuitySelectedDate) cls.push('is-selected');
         const tags=items.slice(0,2).map(x=>{
-            const range=(x.date_end||x.date_start)!==(x.date_start||'');
-            const label=(x.title||'摘要').replace(/[【】]/g,'').slice(0,14);
+            const range=_calendarLayer==='summary'&&(x.date_end||x.date_start)!==(x.date_start||'');
+            const label=(_calendarLayer==='quotes'?(x.quote_text||'一句话'):(x.title||'摘要')).replace(/[【】]/g,'').slice(0,14);
             return '<span class="summary-day-tag'+(range?' range':'')+'">'+continuityEscape(label)+'</span>';
         }).join('');
         html+='<button type="button" class="'+cls.join(' ')+'" onclick="selectContinuityDate(\''+ymd+'\')">'+
@@ -3943,7 +3990,15 @@ function renderContinuitySelectedDay() {
     _continuitySelectedDate=ymd;
     const [y,m,d]=ymd.split('-').map(Number);
     title.textContent=y+' 年 '+m+' 月 '+d+' 日';
-    const items=_continuityDiaryItems.filter(x=>_diaryCoversDate(x,ymd));
+    const items=_calendarItemsForDate(ymd);
+    if(_calendarLayer==='letters') {
+        box.innerHTML=items.map(x=>'<div class="summary-entry"><div class="summary-entry-title">'+continuityEscape(x.title||'一封信')+'</div><div class="summary-entry-text">'+continuityEscape(x.content)+'</div>'+(x.source_label?'<div class="summary-meta">来源：'+continuityEscape(x.source_label)+'</div>':'')+'</div>').join('')||'<div class="summary-empty">这一天还没有信。</div>';
+        return;
+    }
+    if(_calendarLayer==='quotes') {
+        box.innerHTML=items.map(x=>'<div class="summary-entry"><div class="summary-entry-title">今天的一句话</div><div class="summary-entry-text">'+continuityEscape(x.quote_text)+'</div><div class="summary-meta">本周期第 '+(Number(x.position)+1)+' 张 · 刷新页面不会改变</div></div>').join('')||'<div class="summary-empty">还没有导入每天一句话。</div>';
+        return;
+    }
     box.innerHTML=items.map(x =>
         '<div class="summary-entry">'+
         '<div class="summary-entry-title">'+continuityEscape(x.title||'当日摘要')+'</div>'+
@@ -4038,6 +4093,7 @@ async function loadContinuity() {
         _renderTopicPool(topics.items||[]);
         _renderTodos(todos.items||[]);
         _applyContinuitySettingsState(settingsResp.settings||{});
+        await loadCalendarLayerContent(false);
 
         const d=document.getElementById('diaryList');
         if(d) d.innerHTML=_continuityDiaryItems.map(x =>
@@ -4048,6 +4104,22 @@ async function loadContinuity() {
     } catch(e) {
         const el=document.getElementById('continuityPreview');
         if(el) el.textContent='连续摘要读取失败：'+e.message;
+    }
+}
+
+async function importCalendarContent(kind) {
+    const status=document.getElementById('calendarImportStatus');
+    const raw=document.getElementById('calendarContentImport')?.value||'';
+    try {
+        const items=JSON.parse(raw);
+        const isLetters=kind==='letters';
+        const url=isLetters?'/api/calendar/letters/import':'/api/calendar/daily-quotes/import';
+        const confirmText=isLetters?'确认导入信件':'确认导入每天一句话';
+        const data=await continuityJson(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items,confirm:confirmText})});
+        if(status) status.textContent='已导入 '+data.inserted+' 条，跳过 '+data.skipped+' 条。';
+        await selectCalendarLayer(isLetters?'letters':'quotes');
+    } catch(e) {
+        if(status) status.textContent='导入失败：'+e.message;
     }
 }
 
@@ -4133,7 +4205,14 @@ async function runContinuityOrganizerNow() {
 
 async function previewContinuityContext() {
     const data=await continuityJson('/api/continuity/context-preview');
-    document.getElementById('continuityPreview').textContent='当前注入开关：'+(data.enabled?'开启':'关闭')+'\n字符：'+data.chars+'\n\n'+(data.text||'[空]');
+    const omitted=(data.omitted||[]).map(x=>x.kind+' #'+x.id+'：'+(x.reason==='character_budget'?'超过字符预算':'未启用')).join('\n');
+    document.getElementById('continuityPreview').textContent=
+        '当前注入开关：'+(data.enabled?'开启':'关闭')+
+        '\n北京时间范围：'+(data.window_start||'未读取')+' 至 '+(data.window_end||'')+
+        '\n实际带入日期：'+((data.included_dates||[]).join('、')||'无')+
+        '\n字符 / Token 估算：'+data.chars+' 字 / 约 '+data.estimated_tokens+' tokens'+
+        '\n候选：摘要 '+(data.candidate_counts?.summary||0)+'，话题 '+(data.candidate_counts?.topic||0)+'，待办 '+(data.candidate_counts?.todo||0)+
+        (omitted?'\n\n未带入及原因：\n'+omitted:'')+'\n\n实际上下文：\n'+(data.text||'[空]');
 }
 
 async function previewSummaryDiaryImport() {
@@ -4281,15 +4360,29 @@ async function loadClientSystemDiagnostic() {
             return;
         }
         const seg = last.segments || {};
+        const sourceState = seg.classification === 'flattened_source_not_separable'
+            ? '客户端已合并为一个 role=system，来源不可再拆分'
+            : seg.classification === 'partially_split_by_known_markers'
+                ? '仅按已知标记拆出部分来源；其余内容仍不可细分'
+                : '本次没有客户端 System';
+        const loreState = seg.world_lore_subtype === 'present_but_persistent_vs_keyword_unknown'
+            ? '已识别 World lore，但无法判断常驻或关键词命中'
+            : '未识别到带标记的 World lore';
         el.textContent =
-            '客户端基础 System：' + (data.base_passthrough ? '开启' : '关闭') + '\n' +
+            '网关本地 System Prompt：' + (data.gateway_local_chars ?? 0) + ' 字\n' +
+            '客户端未分类 System 透传：' + (data.base_passthrough ? '开启' : '关闭') + '\n' +
             'World lore：' + (data.worldbook_passthrough ? '开启' : '关闭') + '\n' +
             'Aru 组件说明：' + (data.aru_components_passthrough ? '开启' : '关闭') + '\n' +
             '捕获：' + (data.capture_enabled ? '开启' : '关闭') + '\n' +
+            '来源状态：' + sourceState + '\n' +
+            '世界书状态：' + loreState + '\n' +
             '时间：' + last.captured_at + '\n' +
             '数量：' + (last.count ?? 0) + ' 条\n' +
             '总字符：' + (last.chars ?? 0) + '\n' +
-            '分段字符：基础 ' + (seg.base_chars ?? 0) + ' / 世界书 ' + (seg.world_lore_chars ?? 0) + ' / 组件 ' + (seg.aru_component_chars ?? 0) + '\n' +
+            '可识别分段：未分类/揉平 ' + (seg.unclassified_chars ?? seg.base_chars ?? 0) +
+                ' / World lore ' + (seg.world_lore_chars ?? 0) +
+                ' / Aru 组件 ' + (seg.aru_component_chars ?? 0) + '\n' +
+            ((seg.notes || []).length ? '说明：' + seg.notes.join('；') + '\n' : '') +
             'Hash：' + (last.hash || '') + '\n\n' +
             (last.content || '[空]');
     } catch (e) {
@@ -4314,6 +4407,9 @@ async function loadOutboundDiagnostic() {
             const cache = item.cache || {};
             const params = item.generation_params || {};
             const recall = item.memory_recall || {};
+            const ledger = item.context_ledger || {};
+            const usage = item.provider_usage || null;
+            const systemSource = item.incoming_system_segments || {};
             const lines = [
                 '—— #' + (idx + 1) + ' ' + (item.captured_at || '') + ' ——',
                 'UA: ' + (item.user_agent || '[空]'),
@@ -4326,6 +4422,14 @@ async function loadOutboundDiagnostic() {
                     ' / memory=' + (cache.memory_chars ?? 0) +
                     ' / experience=' + (cache.experience_chars ?? 0) +
                     ' / IO=' + (cache.io_chars ?? 0),
+                'System 来源: 网关本地=' + (cache.gateway_local_prompt_chars ?? 0) +
+                    '字 / 客户端收到=' + (cache.client_system_received_chars ?? 0) +
+                    '字 / 实际透传=' + (cache.client_system_chars ?? 0) +
+                    '字 / ' + (systemSource.classification === 'flattened_source_not_separable'
+                        ? '客户端已揉平，来源不可拆分'
+                        : systemSource.classification === 'partially_split_by_known_markers'
+                            ? '仅按已知标记部分拆分'
+                            : '无客户端 System'),
                 '当前用户消息 index=' + (item.current_user_index ?? '无') +
                     ' / 总 messages=' + (item.message_count ?? 0),
                 '记忆召回: 候选=' + JSON.stringify(recall.raw_candidate_ids || []) +
@@ -4335,6 +4439,31 @@ async function loadOutboundDiagnostic() {
                     ' / rerank=' + (!!recall.rerank_enabled) +
                     ' / alias=' + (!!recall.alias_enabled),
             ];
+            lines.push('发送前上下文体积（Token 为粗略估算）:');
+            for (const row of (ledger.categories || [])) {
+                if ((row.chars ?? 0) > 0) {
+                    lines.push('  ' + row.label + '：' + row.chars + ' 字 / 约 ' + row.estimated_tokens + ' tokens');
+                }
+            }
+            lines.push(
+                '  最终 messages 文本与工具调用字段：' + (ledger.final_message_chars ?? 0) +
+                ' 字 / 约 ' + (ledger.final_message_estimated_tokens ?? 0) + ' tokens'
+            );
+            lines.push('  客户端工具定义：' + (ledger.tool_definition_count ?? 0) + ' 个');
+            const otherFields = (ledger.other_client_fields || []).map(x => x.name + '(' + x.chars + '字)');
+            lines.push('  其他客户端字段：' + (otherFields.length ? otherFields.join('、') : '无'));
+            lines.push('  注：' + (ledger.estimate_note || '字符估算不等于 provider 最终 Token。'));
+            if (usage) {
+                lines.push(
+                    '上游实际 usage：prompt=' + (usage.prompt_tokens ?? '未返回') +
+                    ' / cached或cache read=' + (usage.cache_read_tokens ?? usage.cached_tokens ?? '未返回') +
+                    ' / completion=' + (usage.completion_tokens ?? '未返回') +
+                    ' / total=' + (usage.total_tokens ?? '未返回')
+                );
+                lines.push('  口径：' + (usage.accounting_note || '保留 provider 原始口径'));
+            } else {
+                lines.push('上游实际 usage：尚未返回或 provider 未提供');
+            }
             for (const m of (item.messages || [])) {
                 lines.push(
                     '[' + m.index + '] ' + m.role + ' · ' + m.chars + '字' +

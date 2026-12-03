@@ -257,6 +257,9 @@
                     .summary-topbar h2{margin:0;font-size:20px;color:#4d3a7f}
                     .summary-topbar p{margin:4px 0 0;font-size:12px;color:#7c6c9a}
                     .summary-settings{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+                    .calendar-layer-tabs{display:flex;gap:5px;flex-wrap:wrap;margin:0 0 12px}
+                    .calendar-layer-btn{border:1px solid rgba(210,185,245,.8);border-radius:999px;padding:6px 12px;background:rgba(255,255,255,.76);color:#6d579d;cursor:pointer;font-weight:650}
+                    .calendar-layer-btn.active{background:linear-gradient(135deg,#b49dff,#f2a7d8);border-color:transparent;color:#fff;box-shadow:0 2px 7px rgba(120,80,180,.25)}
                     .summary-status{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;background:rgba(255,255,255,.78);border:1px solid rgba(210,185,245,.7);font-size:12px;color:#5b477e}
                     .summary-status-dot{width:8px;height:8px;border-radius:50%;background:#8fbe9b}
                     .summary-main{display:grid;grid-template-columns:minmax(0,2.25fr) minmax(260px,1fr);gap:12px;align-items:stretch}
@@ -320,6 +323,12 @@
                         </div>
                     </div>
 
+                    <div class="calendar-layer-tabs" role="tablist" aria-label="日历内容">
+                        <button id="calendarLayerSummary" class="calendar-layer-btn active" type="button" onclick="selectCalendarLayer('summary')">摘要</button>
+                        <button id="calendarLayerLetters" class="calendar-layer-btn" type="button" onclick="selectCalendarLayer('letters')">信</button>
+                        <button id="calendarLayerQuotes" class="calendar-layer-btn" type="button" onclick="selectCalendarLayer('quotes')">每天一句话</button>
+                    </div>
+
                     <div class="summary-main">
                         <div class="summary-card">
                             <div class="summary-calendar-head">
@@ -336,7 +345,7 @@
 
                         <aside class="summary-card">
                             <div id="continuitySelectedDateTitle" class="summary-detail-title">请选择日期</div>
-                            <div class="summary-detail-sub">点左侧日期查看当天被摘要记录下来的内容。</div>
+                            <div id="calendarLayerDetailHint" class="summary-detail-sub">点左侧日期查看当天被摘要记录下来的内容。</div>
                             <div id="continuityDayEntries"></div>
                         </aside>
                     </div>
@@ -366,6 +375,15 @@
                         <details style="margin-top:12px;"><summary>手动补 / 改一条摘要日期索引</summary>
                             <div class="toolbar" style="flex-wrap:wrap;margin-top:10px;"><input id="diaryDate" type="date" class="input"><input id="diaryTitle" class="input" placeholder="标题"><input id="diaryContent" class="input" placeholder="正文"><button class="btn btn-primary" onclick="createDiaryEntry()">保存</button></div>
                             <div id="diaryList" style="display:none;"></div>
+                        </details>
+                        <details style="margin-top:12px;"><summary>导入信 / 每天一句话</summary>
+                            <p class="section-desc">信与句子使用独立数据，不会混进摘要。这里是一次性导入工具，不是日常手填页面。</p>
+                            <textarea id="calendarContentImport" class="input" rows="6" placeholder='信件：[{"display_date":"2026-12-18","title":"十二月的信","content":"..."}]\n每天一句话：["第一句话","第二句话"]'></textarea>
+                            <div class="toolbar" style="margin-top:8px;flex-wrap:wrap;">
+                                <button class="btn btn-secondary" type="button" onclick="importCalendarContent('letters')">导入信件</button>
+                                <button class="btn btn-secondary" type="button" onclick="importCalendarContent('quotes')">导入每天一句话</button>
+                                <span id="calendarImportStatus" class="form-hint"></span>
+                            </div>
                         </details>
                     </details>
                 </div>
@@ -1193,18 +1211,10 @@
                         <label for="set-EXPERIENCE_CARD_AUTO_GENERATE">启用经历卡自动生成</label>
                         <label class="toggle"><input type="checkbox" id="set-EXPERIENCE_CARD_AUTO_GENERATE"><span class="toggle-slider"></span></label>
                     </div>
-                    <div class="settings-field">
-                        <label>聊天停多久以后才允许整理经历草稿（分钟）</label>
-                        <input type="number" id="set-EXPERIENCE_CARD_AUTO_SILENCE_MINUTES" class="input" min="1" max="1440">
-                    </div>
-                    <div class="settings-field">
-                        <label>多久检查一次有没有新的重要经历（分钟）</label>
-                        <input type="number" id="set-EXPERIENCE_CARD_AUTO_POLL_MINUTES" class="input" min="1" max="1440">
-                    </div>
-                    <div class="settings-field">
-                        <label>一次最多检查多少条新聊天</label>
-                        <input type="number" id="set-EXPERIENCE_CARD_AUTO_BATCH_LIMIT" class="input" min="8" max="500">
-                    </div>
+                    <p class="form-hint">后台每天集中检查一次，只处理上次成功以后新增的聊天。没有完整过程或阶段性结论时不会创建经历卡。</p>
+                    <input type="hidden" id="set-EXPERIENCE_CARD_AUTO_SILENCE_MINUTES" value="180">
+                    <input type="hidden" id="set-EXPERIENCE_CARD_AUTO_POLL_MINUTES" value="1440">
+                    <input type="hidden" id="set-EXPERIENCE_CARD_AUTO_BATCH_LIMIT" value="100">
                 </div>
 
                 <div class="card settings-card">
@@ -1249,7 +1259,7 @@
 
                 <div class="card settings-card">
                     <h3 class="settings-group-title">让支持工具调用的客户端主动查记忆（MCP）</h3>
-                    <p class="section-desc">这是给以后支持 MCP/工具调用的客户端用的“查资料入口”。开启后，Rora 可以在需要原话、旧日记、信息卡或来源时主动查询，不用把全部历史每轮都塞进上下文。这里只允许读取和搜索，不能通过这个入口删除或修改记忆；现在不用 MCP 客户端时可以保持关闭。</p>
+                    <p class="section-desc">这是给以后支持 MCP/工具调用的客户端用的“查原文入口”。开启后，Rora 可以在需要原话、旧摘要、信息卡或来源时主动查询，不用把全部历史每轮都塞进上下文。这里只允许读取和搜索，不能通过这个入口删除或修改记忆；现在不用 MCP 客户端时可以保持关闭。</p>
                     <div class="settings-field settings-toggle-row">
                         <label for="set-MCP_READONLY_ENABLED">允许客户端使用只读记忆工具</label>
                         <label class="toggle"><input type="checkbox" id="set-MCP_READONLY_ENABLED"><span class="toggle-slider"></span></label>
@@ -1498,18 +1508,19 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">日历记忆：Rora 平时自动读什么</h3>
-                    <p class="section-desc">这里控制“已经保存的日历/持续事项”要不要在普通聊天里自动带给 Rora。保存数据和让 Rora 读取是两件事，关掉读取不会删除任何内容。</p>
-                    <div class="settings-field settings-toggle-row"><div><label>普通聊天时自动带入最近日历记忆</label><small class="form-hint">开启后会按下面的天数和字符上限带入；你这一轮刚说的话优先级永远更高。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_CONTEXT_ENABLED"><span class="toggle-slider"></span></label></div>
-                    <div class="settings-field"><label>每轮自动读取最近几天的日记</label><input type="number" id="set-CONTINUITY_RECENT_DAYS" class="input" min="0" max="30"></div>
-                    <div class="settings-field"><label>每轮最多给 Rora 多少日历/持续事项内容</label><input type="number" id="set-CONTINUITY_MAX_CHARS" class="input" min="0" max="20000" step="100"></div>
+                    <h3 class="settings-group-title">连续摘要：Rora 平时自动读什么</h3>
+                    <p class="section-desc">日历只是摘要的日期索引。这里控制最近摘要和持续事项是否自动带给 Rora；关掉读取不会删除旧摘要、日期索引或原始聊天。</p>
+                    <div class="settings-field settings-toggle-row"><div><label>普通聊天时自动带入最近连续摘要</label><small class="form-hint">开启后会按下面的天数和字符上限带入；你这一轮刚说的话优先级永远更高。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_CONTEXT_ENABLED"><span class="toggle-slider"></span></label></div>
+                    <div class="settings-field"><label>每轮自动读取最近几天的摘要</label><input type="number" id="set-CONTINUITY_RECENT_DAYS" class="input" min="0" max="30"></div>
+                    <div class="settings-field"><label>每轮最多给 Rora 多少连续摘要 / 当前进展内容</label><input type="number" id="set-CONTINUITY_MAX_CHARS" class="input" min="0" max="20000" step="100"></div>
                     <div class="settings-field settings-toggle-row"><label>同时带入仍在发展的事情的最新状态</label><label class="toggle"><input type="checkbox" id="set-CONTINUITY_INCLUDE_TOPICS"><span class="toggle-slider"></span></label></div>
                     <div class="settings-field settings-toggle-row"><label>同时带入尚未完成或还需要确认的待办</label><label class="toggle"><input type="checkbox" id="set-CONTINUITY_INCLUDE_TODOS"><span class="toggle-slider"></span></label></div>
-                    <div class="settings-field settings-toggle-row"><div><label>每8轮摘要完成后，自动把有明确日期的内容写进日历</label><small class="form-hint">这是“生成日历日记”的开关。只复制摘要里能确定日期的段落；不会改旧摘要，也不会凭空猜原始消息来源。</small></div><label class="toggle"><input type="checkbox" id="set-DIARY_AUTO_SYNC_SUMMARY_ENABLED"><span class="toggle-slider"></span></label></div>
+                    <div class="settings-field settings-toggle-row"><div><label>每 8 轮摘要完成后，自动建立日期索引</label><small class="form-hint">只索引摘要里能确定日期的段落；不会新建另一套“日历记忆”，不会改旧摘要，也不会猜原始消息来源。</small></div><label class="toggle"><input type="checkbox" id="set-DIARY_AUTO_SYNC_SUMMARY_ENABLED"><span class="toggle-slider"></span></label></div>
                     <div class="settings-field settings-toggle-row"><div><label>每天自动整理一次持续事项和待办</label><small class="form-hint">只看上次成功整理以后新增的聊天，不会每天把全部历史重读一遍。没有变化可以什么都不写。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_AUTO_ORGANIZE_ENABLED"><span class="toggle-slider"></span></label></div>
-                    <div class="settings-field"><label>自动整理频率</label><select id="set-CONTINUITY_AUTO_POLL_MINUTES" class="input"><option value="1440">每天一次（推荐）</option></select><small class="form-hint">固定为每24小时最多触发一次检查，不再让你填写分钟数。</small></div>
-                    <div class="settings-field"><label>当天最后一条聊天至少过去多久才整理</label><select id="set-CONTINUITY_AUTO_SILENCE_MINUTES" class="input"><option value="120">2小时</option><option value="180">3小时（推荐）</option><option value="360">6小时</option><option value="720">12小时</option></select><small class="form-hint">避免你还在继续聊时就提前整理当天状态。</small></div>
-                    <div class="settings-field"><label>一次最多整理多少条新增聊天（防止单次成本过高）</label><input type="number" id="set-CONTINUITY_AUTO_BATCH_LIMIT" class="input" min="8" max="300"></div>
+                    <p class="form-hint">固定每天集中检查一次，并自动避开仍在连续聊天的时段；秒数、分钟数和批量大小由系统保护，不再作为日常设置暴露。</p>
+                    <input type="hidden" id="set-CONTINUITY_AUTO_POLL_MINUTES" value="1440">
+                    <input type="hidden" id="set-CONTINUITY_AUTO_SILENCE_MINUTES" value="180">
+                    <input type="hidden" id="set-CONTINUITY_AUTO_BATCH_LIMIT" value="80">
                     <div class="settings-field"><button class="btn btn-secondary" type="button" onclick="runContinuityOrganizerNow()">立即运行一次增量整理</button><small class="form-hint">仍只读取检查点后的新增聊天；不会重新扫描全部历史。</small></div>
                 </div>
 

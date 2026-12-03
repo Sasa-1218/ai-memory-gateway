@@ -96,13 +96,47 @@ def filter_client_system_messages(
     return result
 
 
-def summarize_client_system_messages(messages: list[dict]) -> dict[str, int]:
-    totals = {"base_chars": 0, "world_lore_chars": 0, "aru_component_chars": 0}
+def summarize_client_system_messages(messages: list[dict]) -> dict[str, Any]:
+    totals = {
+        "base_chars": 0,
+        "world_lore_chars": 0,
+        "aru_component_chars": 0,
+        "unclassified_chars": 0,
+        "message_count": 0,
+        "classification": "no_client_system",
+        "world_lore_subtype": "not_present",
+        "notes": [],
+    }
+    known_marker_count = 0
     for message in messages:
         if message.get("role") != "system":
             continue
-        parts = split_client_system_text(normalize_system_content(message.get("content")))
+        totals["message_count"] += 1
+        raw = normalize_system_content(message.get("content"))
+        parts = split_client_system_text(raw)
         totals["base_chars"] += len(parts["base"])
         totals["world_lore_chars"] += len(parts["world_lore"])
         totals["aru_component_chars"] += len(parts["aru_components"])
+        if parts["world_lore"] or parts["aru_components"]:
+            known_marker_count += 1
+        if parts["base"]:
+            # "base" is the filtering bucket retained for compatibility.  It
+            # is not proof that the text came from a single persona prompt.
+            totals["unclassified_chars"] += len(parts["base"])
+    if totals["message_count"]:
+        if known_marker_count:
+            totals["classification"] = "partially_split_by_known_markers"
+            totals["notes"].append(
+                "只能拆出带明确标记的 World lore 和 Aru 组件说明；其余内容可能混有主提示词、instruction、skill 或 metadata。"
+            )
+        else:
+            totals["classification"] = "flattened_source_not_separable"
+            totals["notes"].append(
+                "客户端发送的是已揉平且没有可识别来源标记的 role=system；网关无法还原它原本来自哪些模块。"
+            )
+        if totals["world_lore_chars"]:
+            totals["world_lore_subtype"] = "present_but_persistent_vs_keyword_unknown"
+            totals["notes"].append(
+                "已识别 World lore 标记，但揉平后的请求没有说明它是常驻条目还是关键词命中条目。"
+            )
     return totals
