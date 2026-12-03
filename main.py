@@ -545,6 +545,15 @@ async def lifespan(app: FastAPI):
                         "MEMORY_API_THINKING": str,
                         "MEMORY_ENABLED": lambda v: _parse_bool(v),
                         "MAX_MEMORIES_INJECT": int, "MEMORY_EXTRACT_INTERVAL": int,
+                        "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
+                        "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
+                        "MEMORY_QUERY_ALIASES_JSON": str,
+                        "MEMORY_RERANK_MODEL": str,
+                        "MEMORY_PINNED_ENABLED": lambda v: _parse_bool(v),
+                        "SHARED_RECALL_BUDGET_ENABLED": lambda v: _parse_bool(v),
+                        "SHARED_RECALL_MAX_CHARS": lambda v: max(0, min(int(v), 30000)),
+                        "SHARED_RECALL_CARD_MAX_CHARS": lambda v: max(0, min(int(v), 600)),
+                        "MCP_READONLY_ENABLED": lambda v: _parse_bool(v),
                         "EXPERIENCE_RECALL_ENABLED": lambda v: _parse_bool(v),
                         "EXPERIENCE_RECALL_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
                         "EXPERIENCE_RECALL_MAX_CARDS": lambda v: max(1, min(int(v), 2)),
@@ -6129,6 +6138,17 @@ async def api_get_memories(layer: int = None, active_only: bool = None):
     return result
 
 
+@app.get("/api/memories/{memory_id}/lineage")
+async def api_get_memory_lineage(memory_id: int):
+    """Read-only ancestry preview; message source IDs remain unverified for legacy memories."""
+    if memory_id <= 0:
+        raise HTTPException(status_code=400, detail="invalid_memory_id")
+    result = await _db_module.get_memory_lineage_readonly(memory_id)
+    if not result["exists"]:
+        raise HTTPException(status_code=404, detail="memory_not_found")
+    return result
+
+
 @app.get("/api/memories/search")
 async def api_search_memories(q: str = "", limit: int = 20):
     """语义搜索记忆（Dashboard用，走后端 search_memories）"""
@@ -6630,6 +6650,44 @@ async def api_reprocess_experience_card(card_id: int, operation: str, request: R
     if not job_id:
         raise HTTPException(status_code=400, detail="job_id_required")
     return await _run_experience_generation(operation, job_id, card["source_session_id"], messages, card)
+
+
+@app.put("/api/memories/{memory_id}/sources")
+async def api_attach_memory_source_ids(memory_id: int, request: Request):
+    """Explicitly attach only same-session, existing original message IDs."""
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    body = await request.json()
+    try:
+        result = await _db_module.attach_verified_memory_sources(
+            memory_id, body.get("session_id"), body.get("message_ids"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "ok", **result}
+
+
+@app.get("/api/memories/{memory_id}/sources")
+async def api_read_verified_memory_sources(memory_id: int):
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    result = await _db_module.get_verified_memory_sources_readonly(memory_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="memory_not_found")
+    return result
+
+
+@app.put("/api/memories/{memory_id}/pin")
+async def api_pin_memory(memory_id: int, request: Request):
+    """User-controlled pin; an inactive memory cannot be pinned."""
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    body = await request.json()
+    if type(body.get("pinned")) is not bool:
+        raise HTTPException(status_code=400, detail="invalid_pinned_flag")
+    item = await _db_module.set_memory_pinned(memory_id, body["pinned"])
+    if item is None:
+        raise HTTPException(status_code=404, detail="active_memory_not_found")
+    return {"status": "ok", **item}
 
 
 @app.put("/api/memories/{memory_id}")
@@ -7292,8 +7350,8 @@ async def api_delete_conversation(session_id: str):
     if not MEMORY_ENABLED:
         return {"error": "记忆系统未启用"}
     try:
-        await delete_conversation(session_id)
-        return {"status": "ok"}
+        recycle_id = await delete_conversation(session_id)
+        return {"status": "ok", "recycle_id": recycle_id}
     except Exception as e:
         return {"error": str(e)}
 
@@ -7306,10 +7364,71 @@ async def api_batch_delete(request: Request):
         body = await request.json()
         ids = body.get("session_ids", [])
         if ids:
-            await batch_delete_conversations(ids)
-        return {"status": "ok", "deleted": len(ids)}
+            archived = await batch_delete_conversations(ids) if ids else []
+        return {"status": "ok", "deleted": len(archived), "recycled": archived}
     except Exception as e:
         return {"error": str(e)}
+
+
+@app.post("/mcp")
+async def mcp_readonly_endpoint(request: Request):
+    """Stateless JSON-RPC MCP subset; disabled by default and key-gated."""
+    if not MCP_READONLY_ENABLED:
+        raise HTTPException(status_code=404, detail="mcp_disabled")
+    if not GATEWAY_SECRET:
+        raise HTTPException(status_code=503, detail="gateway_secret_required")
+    presented = request.headers.get("x-gateway-key", "")
+    if not secrets.compare_digest(presented, GATEWAY_SECRET):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    try:
+        from mcp_readonly import dispatch
+        body = await request.json()
+        reply = await dispatch(
+            body, search=search_memories,
+            lineage=_db_module.get_memory_lineage_readonly,
+        )
+        if reply is None:
+            return Response(status_code=202, headers={"Cache-Control": "no-store"})
+        return JSONResponse(reply, headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        print(f"[mcp-readonly] {type(exc).__name__}", flush=True)
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": None,
+             "error": {"code": -32603, "message": "Internal error"}},
+            headers={"Cache-Control": "no-store"},
+        )
+
+
+@app.get("/api/conversations/recycle-bin")
+async def api_list_conversation_recycle_bin(limit: int = 50):
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    return {"items": await _db_module.list_recycled_conversations(limit)}
+
+
+@app.post("/api/conversations/recycle-bin/{recycle_id}/restore")
+async def api_restore_conversation_recycle_bin(recycle_id: int):
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    try:
+        restored = await _db_module.restore_recycled_conversation(recycle_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    if not restored:
+        raise HTTPException(status_code=404, detail="recycled_conversation_missing")
+    return {"status": "ok", **restored}
+
+
+@app.delete("/api/conversations/recycle-bin/{recycle_id}")
+async def api_purge_conversation_recycle_bin(recycle_id: int, confirm: bool = False):
+    if not MEMORY_ENABLED:
+        raise HTTPException(status_code=400, detail="memory_disabled")
+    if not confirm:
+        raise HTTPException(status_code=400, detail="permanent_delete_requires_confirmation")
+    deleted = await _db_module.purge_recycled_conversation(recycle_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="recycled_conversation_missing")
+    return {"status": "ok", "permanently_deleted": recycle_id}
 
 
 @app.post("/api/admin/merge-sessions")
@@ -7848,9 +7967,18 @@ async def get_settings():
             "MAX_MEMORIES_INJECT":     int(db.get("MAX_MEMORIES_INJECT") or MAX_MEMORIES_INJECT),
             "MIN_SCORE_THRESHOLD":     float(db.get("MIN_SCORE_THRESHOLD") or _db_module.MIN_SCORE_THRESHOLD),
             "MEMORY_EXTRACT_INTERVAL": int(db.get("MEMORY_EXTRACT_INTERVAL") or MEMORY_EXTRACT_INTERVAL),
+            "MEMORY_DEDUP_ENABLED": _parse_bool(db.get("MEMORY_DEDUP_ENABLED"), MEMORY_DEDUP_ENABLED),
+            "MEMORY_RERANK_ENABLED": _parse_bool(db.get("MEMORY_RERANK_ENABLED"), MEMORY_RERANK_ENABLED),
+            "MEMORY_QUERY_ALIASES_JSON": db.get("MEMORY_QUERY_ALIASES_JSON") or MEMORY_QUERY_ALIASES_JSON,
+            "MEMORY_RERANK_MODEL": db.get("MEMORY_RERANK_MODEL") or MEMORY_RERANK_MODEL,
+            "MEMORY_PINNED_ENABLED": _parse_bool(db.get("MEMORY_PINNED_ENABLED"), MEMORY_PINNED_ENABLED),
+            "SHARED_RECALL_BUDGET_ENABLED": _parse_bool(db.get("SHARED_RECALL_BUDGET_ENABLED"), SHARED_RECALL_BUDGET_ENABLED),
+            "SHARED_RECALL_MAX_CHARS": int(db.get("SHARED_RECALL_MAX_CHARS") or SHARED_RECALL_MAX_CHARS),
+            "SHARED_RECALL_CARD_MAX_CHARS": int(db.get("SHARED_RECALL_CARD_MAX_CHARS") or SHARED_RECALL_CARD_MAX_CHARS),
+            "MCP_READONLY_ENABLED": _parse_bool(db.get("MCP_READONLY_ENABLED"), MCP_READONLY_ENABLED),
             "EXPERIENCE_RECALL_ENABLED": _parse_bool(db.get("EXPERIENCE_RECALL_ENABLED"), EXPERIENCE_RECALL_ENABLED),
             "EXPERIENCE_RECALL_EVERY_ROUNDS": int(db.get("EXPERIENCE_RECALL_EVERY_ROUNDS") or EXPERIENCE_RECALL_EVERY_ROUNDS),
-            "EXPERIENCE_RECALL_MAX_CARDS": int(db.get("EXPERIENCE_RECALL_MAX_CARDS") or EXPERIENCE_RECALL_MAX_CARDS),
+            "EXPERIENCE_RECALL_MAX_CARDS": 1,
 
             # 缓存分区
             "CACHE_PARTITION_ENABLED": _parse_bool(db.get("CACHE_PARTITION_ENABLED"), CACHE_PARTITION_ENABLED),
@@ -7934,9 +8062,18 @@ async def save_settings(request: Request):
             "MEMORY_ENABLED":        lambda v: _parse_bool(v),
             "MAX_MEMORIES_INJECT":   int,
             "MEMORY_EXTRACT_INTERVAL": int,
+            "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
+            "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
+            "MEMORY_QUERY_ALIASES_JSON": str,
+            "MEMORY_RERANK_MODEL": str,
+            "MEMORY_PINNED_ENABLED": lambda v: _parse_bool(v),
+            "SHARED_RECALL_BUDGET_ENABLED": lambda v: _parse_bool(v),
+            "SHARED_RECALL_MAX_CHARS": lambda v: max(0, min(int(v), 30000)),
+            "SHARED_RECALL_CARD_MAX_CHARS": lambda v: max(0, min(int(v), 600)),
+            "MCP_READONLY_ENABLED": lambda v: _parse_bool(v),
             "EXPERIENCE_RECALL_ENABLED": lambda v: _parse_bool(v),
             "EXPERIENCE_RECALL_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
-            "EXPERIENCE_RECALL_MAX_CARDS": lambda v: max(1, min(int(v), 2)),
+            "EXPERIENCE_RECALL_MAX_CARDS": lambda v: 1,
             "CACHE_PARTITION_ENABLED": lambda v: _parse_bool(v),
             "CACHE_PARTITION_X":     int,
             "CACHE_PARTITION_TRIGGER": str,
@@ -8007,6 +8144,23 @@ async def save_settings(request: Request):
                 continue
 
             # --- 常规字段 ---
+            if key == "MEMORY_QUERY_ALIASES_JSON":
+                raw = str(value).strip()
+                if len(raw) > 8000:
+                    raise HTTPException(status_code=400, detail="alias_dictionary_too_large")
+                try:
+                    dictionary = json.loads(raw) if raw else {}
+                    if not isinstance(dictionary, dict) or len(dictionary) > 80:
+                        raise ValueError("aliases_must_be_object_with_max_80_keys")
+                    if any(not isinstance(k, str) or not isinstance(v, list) or
+                           len(v) > 8 or any(not isinstance(item, str) for item in v)
+                           for k, v in dictionary.items()):
+                        raise ValueError("invalid_alias_dictionary_values")
+                except (ValueError, TypeError) as exc:
+                    raise HTTPException(status_code=400, detail=f"invalid_alias_dictionary: {exc}")
+                value = raw
+            if key == "EXPERIENCE_RECALL_MAX_CARDS":
+                value = 1
             await set_gateway_config(key, str(value))
 
             if key in _MAIN_VARS:
