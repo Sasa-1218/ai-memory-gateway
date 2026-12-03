@@ -957,10 +957,19 @@ const EXPERIENCE_STATUS_LABELS = {
     deleted: '回收站',
     superseded: '已被纠正'
 };
-const EXPERIENCE_PAGE_SIZE = 12;
+let EXPERIENCE_PAGE_SIZE = Number(localStorage.getItem('experience_page_size') || 12);
 let experiencePage = 1;
 let experienceSelectedIds = new Set();
 let experienceVisiblePage = [];
+
+function changeExperiencePageSize() {
+    const el = document.getElementById('experiencePageSize');
+    const value = Number(el?.value || 12);
+    EXPERIENCE_PAGE_SIZE = [12,24,48,96].includes(value) ? value : 12;
+    localStorage.setItem('experience_page_size', String(EXPERIENCE_PAGE_SIZE));
+    experiencePage = 1;
+    renderExperienceCards();
+}
 
 function resetExperienceCardFilters() {
     experiencePage = 1;
@@ -1066,6 +1075,8 @@ async function bulkReviewExperiences(operation) {
 
 async function loadExperienceCards(keepPage = false) {
     const list = document.getElementById('experienceCardList');
+    const sizeEl = document.getElementById('experiencePageSize');
+    if (sizeEl) sizeEl.value = String(EXPERIENCE_PAGE_SIZE);
     if (!list) return;
     const status = document.getElementById('experienceCardStatus')?.value || '';
     list.innerHTML = '<div class="card" style="padding:20px;">正在读取经历卡…</div>';
@@ -1459,12 +1470,63 @@ function renderTable(mems, startIndex) {
             '<td class="col-time">' + fmtTime(m.created_at) + '</td>' +
             '<td class="col-actions"><div class="row-actions">' +
                 '<button class="btn btn-primary btn-sm" onclick="saveMem(' + m.id + ')">保存</button>' +
+                '<button class="btn btn-secondary btn-sm" onclick="previewMemoryLineage(' + m.id + ')">来源链</button>' +
+                (m.is_active ? '<button class="btn btn-secondary btn-sm" onclick="togglePinnedMemory(' + m.id + ', ' + (!m.is_pinned) + ')">' + (m.is_pinned ? '取消固定' : '固定') + '</button>' : '') +
                 revertBtn +
                 restoreBtn +
                 deleteBtn +
             '</div></td>' +
             '</tr>';
     }).join('');
+}
+
+async function togglePinnedMemory(memoryId, pinned) {
+    try {
+        const response = await fetch('/api/memories/' + encodeURIComponent(memoryId) + '/pin', {
+            method: 'PUT', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({pinned: !!pinned}),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || 'HTTP ' + response.status);
+        await loadMemories();
+        showManageMsg('success', pinned ? '已固定记忆 #' + memoryId : '已取消固定 #' + memoryId);
+    } catch (error) {
+        showManageMsg('error', '固定记忆失败：' + error.message);
+    }
+}
+
+async function previewMemoryLineage(memoryId) {
+    // This is a read-only preview; ancestry IDs are memories, not conversation messages.
+    try {
+        const response = await fetch('/api/memories/' + encodeURIComponent(memoryId) + '/lineage', {cache: 'no-store'});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const result = await response.json();
+        const ancestors = Array.isArray(result.source_memory_ids) ? result.source_memory_ids : [];
+        const missing = Array.isArray(result.missing_memory_ids) ? result.missing_memory_ids : [];
+        let verifiedSource = '原始对话消息：目前没有可核实的直接来源；记忆编号不能当作消息编号。';
+        try {
+            const sourceResp = await fetch('/api/memories/' + encodeURIComponent(memoryId) + '/sources', {cache:'no-store'});
+            if (sourceResp.ok) {
+                const sourceData = await sourceResp.json();
+                if (sourceData.complete && Array.isArray(sourceData.source_message_ids)) {
+                    verifiedSource = '已核实的原始对话消息 ID：' + sourceData.source_message_ids.join(', ') +
+                        '（会话 ' + (sourceData.source_session || '未知') + '）';
+                }
+            }
+        } catch (_) { /* Keep conservative unknown-source label. */ }
+        const lines = [
+            '记忆 #' + memoryId + ' 的来源链（只读）',
+            '找到的记忆编号：' + (ancestors.join(', ') || '无'),
+            '来源会话：' + (result.source_session || '尚无法确定'),
+            '合并关系是否完整：' + (result.lineage_complete ? '是' : '否'),
+            '缺失记忆编号：' + (missing.join(', ') || '无'),
+            result.truncated ? '来源链超过查询限制，结果已截断。' : '',
+            verifiedSource,
+        ].filter(Boolean);
+        alert(lines.join('\n'));
+    } catch (error) {
+        alert('读取记忆来源失败：' + error.message);
+    }
 }
 
 function escHtml(s) {
@@ -2818,6 +2880,55 @@ async function deleteConversation(sessionId) {
     }
 }
 
+async function loadConversationRecycleBin() {
+    const target = document.getElementById('conversationRecycleList');
+    if (!target) return;
+    target.textContent = '正在加载回收站…';
+    try {
+        const res = await fetch('/api/conversations/recycle-bin', {cache:'no-store'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!items.length) { target.textContent = '回收站为空'; return; }
+        target.innerHTML = items.map(item => {
+            const id = Number(item.id);
+            const title = escHtml(String(item.session_id || ''));
+            const count = Number(item.message_count || 0);
+            const date = escHtml(String(item.deleted_at || ''));
+            return '<div class="card" style="margin:8px 0;padding:12px;">' +
+                '<b>' + title + '</b> · ' + count + ' 条消息 · ' + date +
+                '<div style="margin-top:8px;display:flex;gap:8px;">' +
+                '<button class="btn btn-primary btn-sm" onclick="restoreConversationFromRecycle(' + id + ')">恢复</button>' +
+                '<button class="btn btn-secondary btn-sm" onclick="purgeConversationFromRecycle(' + id + ')">永久清除</button>' +
+                '</div></div>';
+        }).join('');
+    } catch(e) {
+        target.textContent = '加载回收站失败：' + e.message;
+    }
+}
+
+async function restoreConversationFromRecycle(id) {
+    if (!confirm('恢复整个对话及其摘要状态？若同名会话已经被重新使用，恢复会被拒绝。')) return;
+    try {
+        const res = await fetch('/api/conversations/recycle-bin/' + encodeURIComponent(id) + '/restore', {method:'POST'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
+        await loadConversationRecycleBin();
+        loadConversationList(1);
+    } catch(e) { alert('恢复失败：' + e.message); }
+}
+
+async function purgeConversationFromRecycle(id) {
+    if (!confirm('这将永久删除回收站里的原始对话和摘要快照，无法通过回收站恢复。确定？')) return;
+    if (!confirm('再次确认：永久清除这份回收站备份？')) return;
+    try {
+        const res = await fetch('/api/conversations/recycle-bin/' + encodeURIComponent(id) + '?confirm=true', {method:'DELETE'});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
+        await loadConversationRecycleBin();
+    } catch(e) { alert('永久清除失败：' + e.message); }
+}
+
 // 多选功能
 function toggleConvSelectAll(checked) {
     document.querySelectorAll('.conv-checkbox').forEach(cb => { cb.checked = checked; });
@@ -3733,12 +3844,12 @@ let _modelList = [];
 
 // 所有需要读写的字段 key（开源版：EMBEDDING_API_KEY + EMBEDDING_BASE_URL）
 const _SETTINGS_FIELDS = {
-    str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING',
+    str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING', 'MEMORY_RERANK_MODEL', 'MEMORY_QUERY_ALIASES_JSON',
           'CACHE_SUMMARY_MODEL', 'SUMMARY_API_BASE_URL', 'SUMMARY_API_KEY', 'CACHE_PARTITION_TRIGGER', 'EMBEDDING_API_KEY', 'EMBEDDING_BASE_URL', 'EMBEDDING_MODEL', 'REASONING_EFFORT',
          'role_display_user', 'role_display_assistant'],
     int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS'],
     float: ['MIN_SCORE_THRESHOLD'],
-    bool: ['MEMORY_ENABLED', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'IO_CONTEXT_INGEST_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
+    bool: ['MEMORY_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'IO_CONTEXT_INGEST_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
     text: ['systemPrompt'],
