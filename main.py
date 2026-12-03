@@ -126,7 +126,7 @@ STATUS_PUSH_ENABLED = os.getenv("STATUS_PUSH_ENABLED", "false").lower() == "true
 IO_INGEST_SECRET = os.getenv("IO_INGEST_SECRET", "")
 IO_CONTEXT_INGEST_ENABLED = os.getenv("IO_CONTEXT_INGEST_ENABLED", "true").lower() == "true"
 # 0 = 不限频；>0 = 两批 IO 感知写入之间至少间隔 N 秒
-IO_CONTEXT_INGEST_INTERVAL_SECONDS = 86400  # fixed: at most one IO ingest batch per 24h
+IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INTERVAL_SECONDS", "0")))  # Dashboard-persisted value is normalized to daily
 # IO 入库与“进入聊天”完全分开；聊天注入默认关闭。
 IO_CONTEXT_CHAT_ENABLED = os.getenv("IO_CONTEXT_CHAT_ENABLED", "false").lower() == "true"
 IO_CONTEXT_CHAT_EVERY_ROUNDS = max(1, int(os.getenv("IO_CONTEXT_CHAT_EVERY_ROUNDS", "4")))
