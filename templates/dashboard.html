@@ -315,6 +315,12 @@
                             <option value="hidden">仅 AI 不可见</option>
                         </select>
                         <input id="experienceCardSearch" class="search-input" placeholder="搜索标题、正文或线索" oninput="resetExperienceCardFilters();renderExperienceCards()">
+                        <select id="experiencePageSize" class="select-input" aria-label="每页经历卡数量" onchange="changeExperiencePageSize()">
+                            <option value="12">每页 12 张</option>
+                            <option value="24">每页 24 张</option>
+                            <option value="48">每页 48 张</option>
+                            <option value="96">每页 96 张</option>
+                        </select>
                         <button class="btn btn-secondary" onclick="loadExperienceCards()">刷新</button>
                         <span id="experienceCardStats" style="color:var(--text-muted); font-size:13px;"></span>
                     </div>
@@ -1096,6 +1102,15 @@
                     </div>
                 </div>
 
+                <div class="card settings-card">
+                    <h3 class="settings-group-title">MCP · 只读记忆工具</h3>
+                    <p class="section-desc">独立公网入口，默认关闭。开启后仍必须使用 X-Gateway-Key；只提供搜索与来源链，不允许修改记忆。</p>
+                    <div class="settings-field settings-toggle-row">
+                        <label for="set-MCP_READONLY_ENABLED">启用 /mcp 只读入口</label>
+                        <label class="toggle"><input type="checkbox" id="set-MCP_READONLY_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                </div>
+
                 <!-- 共同经历召回：默认关闭，不影响经历卡生成和现有聊天 -->
                 <div class="card settings-card">
                     <h3 class="settings-group-title">共同经历 · 线索浮现（试用）</h3>
@@ -1111,8 +1126,8 @@
                     </div>
                     <div class="settings-field">
                         <label for="set-EXPERIENCE_RECALL_MAX_CARDS">每次最多浮现几张经历卡</label>
-                        <input type="number" id="set-EXPERIENCE_RECALL_MAX_CARDS" class="input" min="1" max="2" value="1">
-                        <small class="form-hint">建议先用1张，最多2张。Rora 可以参考但无需每次主动提起。</small>
+                        <input type="number" id="set-EXPERIENCE_RECALL_MAX_CARDS" class="input" min="1" max="1" value="1" readonly>
+                        <small class="form-hint">固定每次最多1张；开启经历卡浮现后使用独立短预算，避免一张经历卡挤掉普通记忆和当前对话。</small>
                     </div>
                     <div class="settings-field">
                         <label for="experienceRecallTestQuery">线索匹配预览（只读）</label>
