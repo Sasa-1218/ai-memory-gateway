@@ -1158,8 +1158,8 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">经历卡 · 自动生成</h3>
-                    <p class="section-desc">只生成待审核草稿；不会自动设为 AI 可见。开关和频率可热更新。</p>
+                    <h3 class="settings-group-title">重要经历卡</h3>
+                    <p class="section-desc">经历卡只适合“值得以后完整想起来”的重要事件，例如重要第一次、长期约定、一次完整冲突与修复。自动生成时只会先做草稿，必须经过你的审核才可能被 Rora 读到。</p>
                     <div class="settings-field settings-toggle-row">
                         <label for="set-EXPERIENCE_CARD_AUTO_GENERATE">启用经历卡自动生成</label>
                         <label class="toggle"><input type="checkbox" id="set-EXPERIENCE_CARD_AUTO_GENERATE"><span class="toggle-slider"></span></label>
@@ -1179,8 +1179,8 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">固定记忆 · 稳定注入</h3>
-                    <p class="section-desc">仅注入你在记忆管理中手动固定的活跃记忆。最多4条、900字；默认关闭，不自动固定，也不修改历史记忆。</p>
+                    <h3 class="settings-group-title">固定记忆</h3>
+                    <p class="section-desc">把极少数“几乎每次聊天都希望 Rora 记得”的记忆额外常驻带入，例如特别重要的长期约定。最多4条只是这个常驻区的上限；普通记忆仍会照常按相关性检索，不会因为固定记忆开启就停止读取。开启这个功能也不会自动改动、删除或重新分类你以前保存的记忆。</p>
                     <div class="settings-field settings-toggle-row">
                         <label for="set-MEMORY_PINNED_ENABLED">允许固定记忆参与聊天</label>
                         <label class="toggle"><input type="checkbox" id="set-MEMORY_PINNED_ENABLED"><span class="toggle-slider"></span></label>
@@ -1188,8 +1188,8 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">记忆二次排序 · 可选付费</h3>
-                    <p class="section-desc">默认关闭。开启后对最多20条检索候选做第二次相关性筛选，可能产生额外 API 费用；供应商不可用时自动保留原搜索结果。需先配置支持的 Rerank 模型和密钥。</p>
+                    <h3 class="settings-group-title">记忆二次排序（可选）</h3>
+                    <p class="section-desc">流程是：先按关键词/语义从记忆库找出一批候选 → 再用专门的排序模型把“和你这句话最相关的”排到前面 → 最后才进入数量和字符预算。它不会重写记忆，只影响这一轮优先读哪几条；会多一次模型调用，所以默认关闭。</p>
                     <div class="settings-field settings-toggle-row">
                         <label for="set-MEMORY_RERANK_ENABLED">启用记忆二次排序</label>
                         <label class="toggle"><input type="checkbox" id="set-MEMORY_RERANK_ENABLED"><span class="toggle-slider"></span></label>
@@ -1201,8 +1201,8 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">专有名词词典</h3>
-                    <p class="section-desc">可选。为你自己的独特名称设置检索别名，例如 {"猫耳簪":["簪子","樱花簪"]}。匹配到原词时才扩展关键词，不修改原消息或记忆；最多80组。</p>
+                    <h3 class="settings-group-title">昵称 / 专有名词词典</h3>
+                    <p class="section-desc">解决“同一个东西你会用不同叫法”的问题。例如把“猫耳簪”关联“簪子、樱花簪”，当新消息命中主词时，检索会额外带上这些别名去找旧记忆。它只扩展搜索词，不会改你的原话或旧记忆。当前按你填写的方向扩展，不会自动猜所有别名关系。</p>
                     <div class="settings-field">
                         <label for="set-MEMORY_QUERY_ALIASES_JSON">昵称对应表（高级格式，之后可再做成可视化编辑）</label>
                         <textarea id="set-MEMORY_QUERY_ALIASES_JSON" class="input" rows="4" maxlength="8000" placeholder='{"猫耳簪":["簪子","樱花簪"]}'></textarea>
@@ -1210,8 +1210,8 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">来源核实与保守去重</h3>
-                    <p class="section-desc">仅在来源会话相同、且文字完全相同或原始消息来源高度重合时去重。旧记忆不会根据相似文字猜测原始消息；默认关闭。</p>
+                    <h3 class="settings-group-title">重复记忆保护</h3>
+                    <p class="section-desc">当这一轮搜到几条其实来自同一段聊天、内容重复的记忆时，只留一份，避免同一件事占掉多份上下文。系统只有在来源能核实、或文字完全一致时才合并；只是“看起来很像”的旧记忆不会擅自当成重复项。</p>
                     <div class="settings-field settings-toggle-row">
                         <label for="set-MEMORY_DEDUP_ENABLED">同一轮召回时过滤能确定的重复记忆</label>
                         <label class="toggle"><input type="checkbox" id="set-MEMORY_DEDUP_ENABLED"><span class="toggle-slider"></span></label>
@@ -1219,8 +1219,8 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">MCP · 只读记忆工具</h3>
-                    <p class="section-desc">独立公网入口，默认关闭。开启后仍必须使用 X-Gateway-Key；只提供搜索与来源链，不允许修改记忆。</p>
+                    <h3 class="settings-group-title">让支持工具调用的客户端主动查记忆（MCP）</h3>
+                    <p class="section-desc">这是给以后支持 MCP/工具调用的客户端用的“查资料入口”。开启后，Rora 可以在需要原话、旧日记、信息卡或来源时主动查询，不用把全部历史每轮都塞进上下文。这里只允许读取和搜索，不能通过这个入口删除或修改记忆；现在不用 MCP 客户端时可以保持关闭。</p>
                     <div class="settings-field settings-toggle-row">
                         <label for="set-MCP_READONLY_ENABLED">允许客户端使用只读记忆工具</label>
                         <label class="toggle"><input type="checkbox" id="set-MCP_READONLY_ENABLED"><span class="toggle-slider"></span></label>
@@ -1229,8 +1229,8 @@
 
                 <!-- 共同经历召回：默认关闭，不影响经历卡生成和现有聊天 -->
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">共同经历 · 线索浮现（试用）</h3>
-                    <p class="section-desc">仅从人工批准且设为 AI 可见的经历卡中，匹配本轮消息里的标题或「关键线索」完整短语。无匹配就不注入；默认关闭，不影响原有记忆检索或摘要。</p>
+                    <h3 class="settings-group-title">重要经历回想</h3>
+                    <p class="section-desc">“共同经历”就是你审核通过的经历卡：比普通记忆更完整地保存一件重要事情的经过。开启后，如果你这轮提到它的明确线索，系统可以额外带入最多1张相关经历卡；没有线索就不会硬塞，也不会替代普通记忆。</p>
                     <div class="settings-field settings-toggle-row">
                         <label for="set-EXPERIENCE_RECALL_ENABLED">聊天提到明确线索时，允许带入相关经历卡</label>
                         <label class="toggle"><input type="checkbox" id="set-EXPERIENCE_RECALL_ENABLED"><span class="toggle-slider"></span></label>
@@ -1404,8 +1404,8 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">外部 / 公网入口</h3>
-                    <p class="section-desc">每个入口独立控制。关闭某一项不会连带关闭其他入口。</p>
+                    <h3 class="settings-group-title">哪些外部功能可以访问网关</h3>
+                    <p class="section-desc">这里控制的是不同功能能不能从外部调用网关。每个开关互相独立；不认识、也没有在用的旧入口可以保持关闭。</p>
                     <div class="settings-field settings-toggle-row">
                         <div><label>允许聊天软件使用网关</label><small class="form-hint">关掉后 Kelivo、Aru 等通过这个网关发聊天都会失败；正常使用时保持开启。</small></div>
                         <label class="toggle"><input type="checkbox" id="set-CHAT_API_ENABLED"><span class="toggle-slider"></span></label>
@@ -1469,8 +1469,8 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">连续记忆 · 日历 / 信息卡 / 待办</h3>
-                    <p class="section-desc">保存、自动同步、AI常驻读取分别控制。默认不自动迁移、不自动注入。</p>
+                    <h3 class="settings-group-title">日历记忆：Rora 平时自动读什么</h3>
+                    <p class="section-desc">这里控制“已经保存的日历/持续事项”要不要在普通聊天里自动带给 Rora。保存数据和让 Rora 读取是两件事，关掉读取不会删除任何内容。</p>
                     <div class="settings-field settings-toggle-row"><div><label>普通聊天时自动带入最近日历记忆</label><small class="form-hint">开启后会按下面的天数和字符上限带入；你这一轮刚说的话优先级永远更高。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_CONTEXT_ENABLED"><span class="toggle-slider"></span></label></div>
                     <div class="settings-field"><label>每轮自动读取最近几天的日记</label><input type="number" id="set-CONTINUITY_RECENT_DAYS" class="input" min="0" max="30"></div>
                     <div class="settings-field"><label>每轮最多给 Rora 多少日历/持续事项内容</label><input type="number" id="set-CONTINUITY_MAX_CHARS" class="input" min="0" max="20000" step="100"></div>
@@ -1494,9 +1494,14 @@
                         <label class="toggle"><input type="checkbox" id="set-IO_CONTEXT_INGEST_ENABLED"><span class="toggle-slider"></span></label>
                     </div>
                     <div class="settings-field">
-                        <label>最小接收间隔（秒）</label>
-                        <input type="number" id="set-IO_CONTEXT_INGEST_INTERVAL_SECONDS" class="input" min="0" step="1" placeholder="0">
-                        <small class="form-hint">0 = 不限频；例如 60 = 两批感知写入至少间隔 60 秒。</small>
+                        <label>生活感知最多多久接收一次</label>
+                        <select id="set-IO_CONTEXT_INGEST_INTERVAL_SECONDS" class="input">
+                            <option value="86400">每天一次（按我们的计划）</option>
+                            <option value="43200">每12小时一次</option>
+                            <option value="3600">每小时一次</option>
+                            <option value="0">不限频（不推荐）</option>
+                        </select>
+                        <small class="form-hint">这个频率只控制外部状态写入，不会调用聊天模型。我们目前按“一天一次”使用。</small>
                     </div>
                     <div class="settings-field settings-toggle-row">
                         <div><label>普通聊天时让 Rora 看见最近的生活感知</label><small class="form-hint">“接收数据”和“给 Rora 看”是两个开关。关闭这里，状态仍可保存，但不会自动塞进聊天；你这一轮亲口说的内容永远优先。</small></div>
