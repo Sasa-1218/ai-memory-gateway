@@ -222,6 +222,34 @@ async def init_tables():
             );
         """)
 
+        # Conversation recycle bin captures messages and summary cursor
+        # before deleting. Nothing is purged automatically.
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS conversation_recycle_bin (
+                id BIGSERIAL PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                messages JSONB NOT NULL,
+                cache_state JSONB,
+                deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                restored_at TIMESTAMPTZ
+            )
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_conversation_recycle_bin_active
+            ON conversation_recycle_bin (deleted_at DESC)
+            WHERE restored_at IS NULL
+        """)
+
+        # Nullable verified provenance: legacy rows stay unknown, not empty.
+        # Never infer historical source IDs by matching text or timestamps.
+        await conn.execute("""
+            ALTER TABLE memories ADD COLUMN IF NOT EXISTS source_message_ids BIGINT[]
+        """)
+
+        # Opt-in pinned memories: additive, idempotent, existing rows stay unpinned.
+        await conn.execute("""
+            ALTER TABLE memories ADD COLUMN IF NOT EXISTS is_pinned BOOLEAN NOT NULL DEFAULT FALSE
+        """)
         # 共同经历卡片草稿。Phase 1 仅用于 Dashboard 人工审核，聊天检索不读取此表。
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS shared_experience_cards (
@@ -744,6 +772,12 @@ async def init_tables():
             CREATE INDEX IF NOT EXISTS idx_memories_event_date ON memories (event_date);
         """)
         
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_memories_pinned_active
+            ON memories (importance DESC, id ASC)
+            WHERE is_pinned = TRUE AND is_active = TRUE
+        """)
+
         # 尝试启用pgvector扩展（向量搜索）
         try:
             await conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
@@ -1810,6 +1844,113 @@ async def update_message_content(message_id: int, new_content: str):
 # 记忆操作
 # ============================================================
 
+async def attach_verified_memory_sources(memory_id: int, source_session: str,
+                                         source_ids: list[int]):
+    """Explicit source association; DB verifies every message belongs to session."""
+    if (type(memory_id) is not int or memory_id <= 0 or
+            not isinstance(source_session, str) or not source_session.strip() or
+            not isinstance(source_ids, list) or not 1 <= len(source_ids) <= 40 or
+            any(type(i) is not int or i <= 0 for i in source_ids)):
+        raise ValueError("invalid_source_reference")
+    ids = sorted(set(source_ids))
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            source_count = await conn.fetchval("""
+                SELECT COUNT(*) FROM conversations
+                WHERE session_id=$1 AND id=ANY($2::bigint[])
+            """, source_session, ids)
+            if source_count != len(ids):
+                raise ValueError("source_messages_do_not_match_session")
+            row = await conn.fetchrow("""
+                UPDATE memories SET source_message_ids=$3::bigint[]
+                WHERE id=$1 AND source_session=$2
+                RETURNING id,source_session,source_message_ids
+            """, memory_id, source_session, ids)
+            if row is None:
+                raise ValueError("memory_session_mismatch")
+            return dict(row)
+
+
+async def get_verified_memory_sources_readonly(memory_id: int):
+    """Return source IDs only while all original messages remain verifiable."""
+    if type(memory_id) is not int or memory_id <= 0:
+        raise ValueError("invalid_memory_id")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            SELECT id, source_session, source_message_ids FROM memories WHERE id=$1
+        """, memory_id)
+        if row is None:
+            return None
+        session = row["source_session"] or ""
+        ids = row["source_message_ids"] or []
+        if not session or not ids:
+            return {"memory_id": memory_id, "complete": False, "source_message_ids": []}
+        found = await conn.fetch("""
+            SELECT id FROM conversations
+            WHERE session_id=$1 AND id=ANY($2::bigint[])
+        """, session, ids)
+        actual = {item["id"] for item in found}
+        if actual != set(ids):
+            return {"memory_id": memory_id, "complete": False, "source_message_ids": []}
+        return {"memory_id": memory_id, "complete": True,
+                "source_session": session, "source_message_ids": sorted(actual)}
+
+
+async def get_memory_source_info(ids: list[int]):
+    """Only verified non-null source IDs; used for conservative deduplication."""
+    checked = sorted(set(i for i in ids if type(i) is int and i > 0))[:100]
+    if not checked:
+        return {}
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT m.id,m.source_session,
+                   CASE WHEN m.source_session IS NOT NULL
+                        AND cardinality(m.source_message_ids) > 0
+                        AND cardinality(m.source_message_ids) = (
+                            SELECT COUNT(*) FROM conversations c
+                            WHERE c.session_id = m.source_session
+                              AND c.id = ANY(m.source_message_ids)
+                        )
+                        THEN m.source_message_ids ELSE NULL END AS source_message_ids
+            FROM memories m WHERE m.id=ANY($1::int[])
+        """, checked)
+        return {row["id"]: dict(row) for row in rows}
+
+
+async def get_pinned_memories(limit: int = 4):
+    """Return bounded, active, explicitly user-pinned memories."""
+    limit = max(0, min(int(limit), 10))
+    if limit == 0:
+        return []
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT id, content, importance, is_active, is_pinned
+            FROM memories
+            WHERE is_active = TRUE AND is_pinned = TRUE
+            ORDER BY importance DESC, id ASC
+            LIMIT $1
+        """, limit)
+        return [dict(row) for row in rows]
+
+
+async def set_memory_pinned(memory_id: int, pinned: bool):
+    """Explicit user action only; refuse inactive or missing memories."""
+    if type(memory_id) is not int or memory_id <= 0 or type(pinned) is not bool:
+        raise ValueError("invalid_pinned_memory_request")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            UPDATE memories SET is_pinned = $2
+            WHERE id = $1 AND is_active = TRUE
+            RETURNING id, is_pinned
+        """, memory_id, pinned)
+        return dict(row) if row else None
+
+
 async def save_memory(content: str, importance: int = 5, source_session: str = ""):
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -2111,6 +2252,21 @@ async def search_memories_hybrid(query: str, limit: int = 10,
         return [dict(r) for r in results]
 
 
+async def get_memory_lineage_readonly(memory_id: int) -> dict:
+    """Inspect existing merge lineage; no schema migration, writes or inferred message IDs."""
+    from memory_lineage_query import inspect_memory_lineage
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async def fetch_rows(ids: list[int]) -> list[dict]:
+            rows = await conn.fetch("""
+                SELECT id, merged_from, source_session
+                FROM memories WHERE id = ANY($1::int[])
+            """, ids)
+            return [dict(row) for row in rows]
+
+        return await inspect_memory_lineage(memory_id, fetch_rows)
+
+
 async def get_memories_by_ids_readonly(memory_ids: list[int]) -> list[dict]:
     """Read memory metadata without changing access timestamps or state."""
     if not memory_ids:
@@ -2208,7 +2364,7 @@ async def get_recent_memories_detail(limit: int = 12):
         rows = await conn.fetch(
             """
             SELECT id, content, importance, source_session, created_at,
-                   layer, title, is_active, merged_from, event_date
+                   layer, title, is_active, merged_from, event_date, is_pinned, source_message_ids
             FROM memories
             ORDER BY created_at DESC, id DESC
             LIMIT $1
@@ -2231,7 +2387,7 @@ async def get_all_memories():
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
             SELECT id, content, importance, source_session, created_at, last_accessed,
-                   layer, title, is_active, merged_from, event_date
+                   layer, title, is_active, merged_from, event_date, source_message_ids
             FROM memories
             ORDER BY id
         """)
@@ -2272,7 +2428,7 @@ async def get_all_memories_detail(limit: int = None, layer: int = None, active_o
         
         rows = await conn.fetch(f"""
             SELECT id, content, importance, source_session, created_at,
-                   layer, title, is_active, merged_from, event_date
+                   layer, title, is_active, merged_from, event_date, is_pinned
             FROM memories
             {where_clause}
             ORDER BY id
@@ -2866,11 +3022,14 @@ async def bulk_review_experience_cards(card_ids: list[int], operation: str):
 
 
 async def retrieve_experience_recall(session_id: str, user_message: str,
-                                     min_round_gap: int = 4, limit: int = 1) -> str:
+                                     min_round_gap: int = 4, limit: int = 1,
+                                     max_chars: int | None = None) -> str:
     """Read only approved cards; durable per-session cooldown for cue recall."""
     from experience_recall import match_experience_cards, format_experience_recall
     if not session_id or not user_message or len(user_message) > 10000:
         return ""
+    if max_chars is not None and (type(max_chars) is not int or max_chars < 0):
+        raise ValueError("invalid_recall_max_chars")
     min_round_gap = max(1, min(int(min_round_gap), 100))
     limit = max(1, min(int(limit), 2))
     pool = await get_pool()
@@ -2925,14 +3084,29 @@ async def retrieve_experience_recall(session_id: str, user_message: str,
             previous_card = int(recent.get("card_id") or 0)
             if previous_card and delta_rounds >= 0 and delta_rounds < max(20, min_round_gap):
                 selected = [card for card in selected if int(card["id"]) != previous_card]
-            selected = selected[:limit]
             if not selected:
+                return ""
+            if max_chars is None:
+                selected = selected[:limit]
+                formatted = format_experience_recall(selected)
+            else:
+                # Capped mode uses one concise card. If the highest ranked
+                # card has an empty summary, try the next approved match.
+                formatted = ""
+                for candidate in selected:
+                    candidate_text = format_experience_recall([candidate], max_chars=max_chars)
+                    if candidate_text:
+                        selected = [candidate]
+                        formatted = candidate_text
+                        break
+            # An empty or budget-rejected card must not consume cooldown.
+            if not formatted or (max_chars is not None and len(formatted) > max_chars):
                 return ""
             await conn.execute("""
                 INSERT INTO gateway_config (key,value) VALUES ($1,$2)
                 ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value
             """, key, json.dumps({"round": round_no, "card_id": int(selected[0]["id"])}))
-            return format_experience_recall(selected)
+            return formatted
 
 
 # ============================================================
@@ -3702,17 +3876,133 @@ async def get_conversations_paginated(page: int = 1, per_page: int = 20):
 
 
 async def delete_conversation(session_id: str):
+    """Atomically archive exactly those messages actually deleted.
+
+    The data-modifying CTE prevents a snapshot/delete race with concurrent
+    message writes; any later message remains in the active table.
+    """
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ValueError("invalid_session_id")
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM conversations WHERE session_id = $1", session_id)
-        await conn.execute("DELETE FROM session_cache_state WHERE session_id = $1", session_id)
-
+        async with conn.transaction():
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext($1))", "recycle:" + session_id
+            )
+            recycle_id = await conn.fetchval("""
+                WITH removed_messages AS (
+                    DELETE FROM conversations
+                    WHERE session_id=$1 RETURNING *
+                ), removed_cache AS (
+                    DELETE FROM session_cache_state
+                    WHERE session_id=$1 RETURNING *
+                ), snapshot AS (
+                    SELECT COALESCE(
+                        (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id)
+                         FROM removed_messages m), '[]'::jsonb
+                    ) AS messages,
+                    (SELECT to_jsonb(s) FROM removed_cache s LIMIT 1) AS cache_state
+                )
+                INSERT INTO conversation_recycle_bin
+                    (session_id, messages, cache_state)
+                SELECT $1, messages, cache_state FROM snapshot
+                WHERE jsonb_array_length(messages) > 0 OR cache_state IS NOT NULL
+                RETURNING id
+            """, session_id)
+            return int(recycle_id) if recycle_id is not None else None
 
 async def batch_delete_conversations(session_ids: list):
+    """Safely recycle each independent session; report successful snapshots."""
+    if not isinstance(session_ids, list):
+        raise ValueError("invalid_session_ids")
+    ids = list(dict.fromkeys(
+        item.strip() for item in session_ids
+        if isinstance(item, str) and item.strip()
+    ))
+    if len(ids) > 100:
+        raise ValueError("too_many_sessions")
+    archived = []
+    for session_id in ids:
+        recycle_id = await delete_conversation(session_id)
+        if recycle_id is not None:
+            archived.append({"session_id": session_id, "recycle_id": recycle_id})
+    return archived
+
+
+async def list_recycled_conversations(limit: int = 50):
+    limit = max(1, min(int(limit), 100))
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM conversations WHERE session_id = ANY($1)", session_ids)
-        await conn.execute("DELETE FROM session_cache_state WHERE session_id = ANY($1)", session_ids)
+        rows = await conn.fetch("""
+            SELECT id, session_id, deleted_at,
+                   jsonb_array_length(messages) AS message_count
+            FROM conversation_recycle_bin
+            WHERE restored_at IS NULL
+            ORDER BY deleted_at DESC, id DESC LIMIT $1
+        """, limit)
+        return [dict(row) for row in rows]
+
+
+async def restore_recycled_conversation(recycle_id: int):
+    """Restore exact message IDs and cache checkpoint, fail on live-session conflicts."""
+    if type(recycle_id) is not int or recycle_id <= 0:
+        raise ValueError("invalid_recycle_id")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow("""
+                SELECT id, session_id, messages::text AS messages,
+                       cache_state::text AS cache_state
+                FROM conversation_recycle_bin
+                WHERE id=$1 AND restored_at IS NULL FOR UPDATE
+            """, recycle_id)
+            if row is None:
+                return None
+            session_id = row["session_id"]
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", "recycle:" + session_id)
+            existing = await conn.fetchval(
+                "SELECT COUNT(*) FROM conversations WHERE session_id=$1", session_id)
+            cached = await conn.fetchval(
+                "SELECT COUNT(*) FROM session_cache_state WHERE session_id=$1", session_id)
+            if existing or cached:
+                raise ValueError("session_id_already_in_use")
+            # Explicit columns avoid executing content as SQL and preserve
+            # multimodal metadata, timestamps, original IDs and assistant tools.
+            await conn.execute("""
+                INSERT INTO conversations (id, session_id, role, content, model, created_at, metadata)
+                SELECT (x->>'id')::integer, x->>'session_id', x->>'role',
+                       x->>'content', x->>'model',
+                       (x->>'created_at')::timestamptz, x->>'metadata'
+                FROM jsonb_array_elements($1::jsonb) AS x
+            """, row["messages"])
+            if row["cache_state"]:
+                await conn.execute("""
+                    INSERT INTO session_cache_state
+                       (session_id, summary, a_start_round, updated_at, summary_checkpoint_user_id)
+                    SELECT c->>'session_id', c->>'summary',
+                           (c->>'a_start_round')::integer,
+                           (c->>'updated_at')::timestamptz,
+                           (c->>'summary_checkpoint_user_id')::bigint
+                    FROM (SELECT $1::jsonb AS c) s
+                """, row["cache_state"])
+            await conn.execute("""
+                UPDATE conversation_recycle_bin SET restored_at=NOW()
+                WHERE id=$1 AND restored_at IS NULL
+            """, recycle_id)
+            return {"session_id": session_id, "recycle_id": recycle_id}
+
+
+async def purge_recycled_conversation(recycle_id: int):
+    """Permanent deletion is a separate explicit operation."""
+    if type(recycle_id) is not int or recycle_id <= 0:
+        raise ValueError("invalid_recycle_id")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("""
+            DELETE FROM conversation_recycle_bin
+            WHERE id=$1 AND restored_at IS NULL RETURNING id
+        """, recycle_id)
+        return row is not None
 
 
 async def merge_sessions_to_target(source_ids: list, target_id: str) -> dict:
