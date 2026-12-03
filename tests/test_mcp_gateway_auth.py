@@ -46,7 +46,7 @@ class MCPGatewayAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             {item["name"] for item in payload["result"]["tools"]},
             {"search_memories","memory_lineage","search_original_messages","read_diary",
-             "list_topic_cards","read_topic_card","read_experience","read_summary_source"},
+             "list_topic_cards","read_topic_card","read_experience","read_summary_source","read_document"},
         )
         self.assertTrue(all(not name.startswith(("write_","delete_","update_","forget_"))
                             for name in {item["name"] for item in payload["result"]["tools"]}))
