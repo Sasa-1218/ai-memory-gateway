@@ -108,11 +108,21 @@ PORT = int(os.getenv("PORT", "8080"))
 # Dashboard 网页访问由 Cloudflare Access 单独保护，不再支持 URL 参数登录。
 GATEWAY_SECRET = os.getenv("GATEWAY_SECRET", "")
 
-# io 感知数据入口密钥：独立于 Kelivo 使用的 X-Gateway-Key
+# 外部入口分别控制，默认保持现有聊天/推送可用；新实验入口默认关闭。
+CHAT_API_ENABLED = os.getenv("CHAT_API_ENABLED", "true").lower() == "true"
+PUSH_TRIGGER_ENABLED = os.getenv("PUSH_TRIGGER_ENABLED", "true").lower() == "true"
+HEALTH_PUSH_ENABLED = os.getenv("HEALTH_PUSH_ENABLED", "false").lower() == "true"
+STATUS_PUSH_ENABLED = os.getenv("STATUS_PUSH_ENABLED", "false").lower() == "true"
+
+# io 感知数据入口密钥：独立于聊天使用的 X-Gateway-Key
 IO_INGEST_SECRET = os.getenv("IO_INGEST_SECRET", "")
 IO_CONTEXT_INGEST_ENABLED = os.getenv("IO_CONTEXT_INGEST_ENABLED", "true").lower() == "true"
 # 0 = 不限频；>0 = 两批 IO 感知写入之间至少间隔 N 秒
 IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INTERVAL_SECONDS", "0")))
+# IO 入库与“进入聊天”完全分开；聊天注入默认关闭。
+IO_CONTEXT_CHAT_ENABLED = os.getenv("IO_CONTEXT_CHAT_ENABLED", "false").lower() == "true"
+IO_CONTEXT_CHAT_EVERY_ROUNDS = max(1, int(os.getenv("IO_CONTEXT_CHAT_EVERY_ROUNDS", "4")))
+IO_CONTEXT_CHAT_MAX_CHARS = max(200, min(int(os.getenv("IO_CONTEXT_CHAT_MAX_CHARS", "1200")), 4000))
 
 # Cloudflare Access：用于 Dashboard 页面和 Dashboard 私有接口
 # CF_ACCESS_TEAM_DOMAIN 示例：https://your-team.cloudflareaccess.com
@@ -166,6 +176,8 @@ CLIENT_SYSTEM_CAPTURE = os.getenv("CLIENT_SYSTEM_CAPTURE", "false").lower() == "
 _last_client_system_capture = {
     "captured_at": None, "count": 0, "chars": 0, "hash": "", "content": ""
 }
+OUTBOUND_DIAGNOSTIC_CAPTURE = os.getenv("OUTBOUND_DIAGNOSTIC_CAPTURE", "true").lower() == "true"
+_outbound_diagnostic_history = []
 PARTITION_SESSION_ID = os.getenv("PARTITION_SESSION_ID", "")
 
 def get_active_session_id() -> str:
@@ -565,8 +577,17 @@ async def lifespan(app: FastAPI):
                         "CLIENT_WORLDBOOK_PASSTHROUGH": lambda v: _parse_bool(v),
                         "CLIENT_ARU_COMPONENTS_PASSTHROUGH": lambda v: _parse_bool(v),
                         "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
+                        "CHAT_API_ENABLED": lambda v: _parse_bool(v),
+                        "PUSH_TRIGGER_ENABLED": lambda v: _parse_bool(v),
+                        "HEALTH_PUSH_ENABLED": lambda v: _parse_bool(v),
+                        "STATUS_PUSH_ENABLED": lambda v: _parse_bool(v),
                         "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
                         "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: max(0, int(v)),
+                        "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
+                        "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
+                        "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
+                        "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
+                        "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
                         "SUMMARY_API_BASE_URL": str, "SUMMARY_API_KEY": str,
                         "CACHE_SUMMARY_BUDGET_CHARS": int, "SUMMARY_KEEP_RECENT": int,
                         "FORCE_STREAM": lambda v: _parse_bool(v),
@@ -4614,6 +4635,8 @@ async def process_memories_background(session_id: str, user_msg: str, assistant_
 
 @app.post("/api/push/trigger")
 async def api_push_trigger(request: Request):
+    if not PUSH_TRIGGER_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "push_trigger_disabled"})
     """外部cron触发主动推送：独立密钥保护，不复用GATEWAY_SECRET"""
     no_store_headers = {"Cache-Control": "no-store"}
     session_id = ""
@@ -4893,6 +4916,8 @@ async def io_context_events(request: Request):
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     """核心转发接口"""
+    if not CHAT_API_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "chat_api_disabled"})
     if not API_KEY:
         return JSONResponse(
             status_code=500,
@@ -8205,6 +8230,8 @@ async def save_settings(request: Request):
 # 接收健康数据 
 @app.post("/api/health/push")
 async def push_health_data(data: HealthData):
+    if not HEALTH_PUSH_ENABLED:
+        raise HTTPException(status_code=503, detail="health_push_disabled")
     # 因为有中间件保护，能走到这里的绝对是自己人
     print("收到健康数据：", data.dict())
     return {"status": "success", "message": "健康数据已收到，等待对接数据库"}
@@ -8212,6 +8239,8 @@ async def push_health_data(data: HealthData):
 # 接收状态数据
 @app.post("/api/status/push")
 async def push_status_data(data: StatusData):
+    if not STATUS_PUSH_ENABLED:
+        raise HTTPException(status_code=503, detail="status_push_disabled")
     print("收到状态数据：", data.dict())
     return {"status": "success", "message": "环境状态已收到，等待对接数据库"}
 
