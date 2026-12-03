@@ -70,7 +70,7 @@ from continuity_memory import (
     update_diary_entry, parse_explicit_dated_summary_sections,
     import_explicit_summary_sections, list_topic_cards, upsert_topic_card,
     list_todos, upsert_todo, build_continuity_context, list_versions,
-    restore_version,
+    restore_version, list_documents, upsert_document, read_document,
 )
 
 # ============================================================
@@ -7684,6 +7684,10 @@ async def _mcp_read_experience(card_id: int):
     sources=await get_experience_card_source_messages(card_id)
     return {"exists":True,"card":card,"source_messages":sources[:50]}
 
+async def _mcp_read_document(doc_id: str):
+    item=await read_document(doc_id)
+    return item or {"exists":False,"doc_id":doc_id}
+
 async def _mcp_read_summary():
     sid=get_active_session_id()
     state=await get_session_cache_state(sid)
@@ -7715,6 +7719,7 @@ async def mcp_readonly_endpoint(request: Request):
             topic=_mcp_read_topic,
             experience=_mcp_read_experience,
             summary=_mcp_read_summary,
+            document=_mcp_read_document,
         )
         if reply is None:
             return Response(status_code=202, headers={"Cache-Control": "no-store"})
@@ -8311,6 +8316,25 @@ async def api_upsert_todo(request: Request):
         return {"item":await upsert_todo(body,str(body.get("reason") or "manual_update"))}
     except (ValueError,TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+@app.get("/api/continuity/documents")
+async def api_list_documents(kind: str = "", query: str = "", limit: int = 100, status: str = "active"):
+    return {"items":await list_documents(kind or None,query,limit,status)}
+
+@app.post("/api/continuity/documents")
+async def api_upsert_document(request: Request):
+    body=await request.json()
+    try:
+        return {"item":await upsert_document(body,str(body.get("reason") or "manual_update"))}
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc))
+
+@app.get("/api/continuity/documents/{doc_id}")
+async def api_read_document(doc_id: str):
+    item=await read_document(doc_id)
+    if not item:raise HTTPException(status_code=404,detail="document_not_found")
+    return {"item":item}
+
 
 @app.get("/api/continuity/{kind}/{item_id}/versions")
 async def api_continuity_versions(kind: str,item_id: int,limit: int = 50):
