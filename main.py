@@ -4074,6 +4074,48 @@ def _format_io_chat_preview(event_type: str, payload: dict, timezone_name: str =
             _io_add_part(parts, f"静息心率：{_io_text_value(resting_heart, 32)}")
         if blood != "":
             _io_add_part(parts, f"血氧：{_io_text_value(blood, 32)}")
+    elif event_type in ("calendar.next", "calendar.current", "calendar.events"):
+        title = payload.get("title") or payload.get("summary") or payload.get("name") or ""
+        start = payload.get("start") or payload.get("start_time") or payload.get("starts_at") or ""
+        end = payload.get("end") or payload.get("end_time") or payload.get("ends_at") or ""
+        location = payload.get("location") or payload.get("place") or ""
+        count = payload.get("count") or payload.get("event_count")
+        if title:
+            _io_add_part(parts, f"日历：{_io_text_value(title, 100)}")
+        if start:
+            _io_add_part(parts, f"开始：{_io_text_value(start, 48)}")
+        if end:
+            _io_add_part(parts, f"结束：{_io_text_value(end, 48)}")
+        if location:
+            _io_add_part(parts, f"地点：{_io_text_value(location, 100)}")
+        if count not in (None, "") and not title:
+            _io_add_part(parts, f"近期日程：{_io_text_value(count, 24)}项")
+    elif event_type in ("app.usage", "screen_time", "device.app_usage"):
+        app_name = payload.get("app") or payload.get("app_name") or payload.get("name") or ""
+        minutes = payload.get("minutes") or payload.get("duration_minutes") or payload.get("duration_min")
+        hours = payload.get("hours") or payload.get("duration_hours")
+        category = payload.get("category") or ""
+        if app_name:
+            _io_add_part(parts, f"App：{_io_text_value(app_name, 80)}")
+        if minutes not in (None, ""):
+            _io_add_part(parts, f"使用：{_io_text_value(minutes, 24)}分钟")
+        elif hours not in (None, ""):
+            _io_add_part(parts, f"使用：{_io_text_value(hours, 24)}小时")
+        if category:
+            _io_add_part(parts, f"类别：{_io_text_value(category, 48)}")
+    elif event_type in ("health.cycle", "health.menstrual_cycle", "health.period"):
+        phase = payload.get("phase") or payload.get("cycle_phase") or payload.get("status") or ""
+        day = payload.get("cycle_day") or payload.get("day")
+        period_start = payload.get("period_start") or payload.get("start_date") or ""
+        predicted = payload.get("predicted_period") or payload.get("predicted_start") or ""
+        if phase:
+            _io_add_part(parts, f"周期状态：{_io_text_value(phase, 48)}")
+        if day not in (None, ""):
+            _io_add_part(parts, f"周期第{_io_text_value(day, 16)}天")
+        if period_start:
+            _io_add_part(parts, f"本次开始：{_io_text_value(period_start, 32)}")
+        if predicted:
+            _io_add_part(parts, f"预计下次：{_io_text_value(predicted, 32)}")
     elif event_type == "device.battery":
         level = payload.get("level") or payload.get("battery_level") or payload.get("value") or ""
         charging = payload.get("charging")
