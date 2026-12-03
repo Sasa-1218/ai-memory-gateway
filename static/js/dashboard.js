@@ -3863,7 +3863,8 @@ async function loadContinuity() {
             '<div class="memory-card"><div><strong>'+continuityEscape(x.date_start+(x.date_end!==x.date_start?' 至 '+x.date_end:''))+
             (x.title?' · '+x.title:'')+'</strong> <span class="badge">v'+x.version+'</span></div>'+
             '<div style="white-space:pre-wrap;margin-top:6px;">'+continuityEscape(x.content)+'</div>'+
-            '<div class="memory-actions"><button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'diary\','+x.id+')">版本</button></div></div>'
+            '<div class="memory-actions">'+((x.source_message_ids||[]).length?'<button class="btn btn-sm btn-secondary" onclick="regenerateDiaryEntry('+x.id+')">从原文重生成</button>':'')+
+            '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'diary\','+x.id+')">版本</button></div></div>'
         ).join('') || '<p class="empty-state">还没有日历日记。</p>';
         const t=document.getElementById('topicList');
         if(t) t.innerHTML=(topics.items||[]).map(x =>
@@ -3899,6 +3900,17 @@ async function createDiaryEntry() {
     await continuityJson('/api/continuity/diary',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date_start:date,date_end:date,title,content})});
     document.getElementById('diaryContent').value=''; document.getElementById('diaryTitle').value='';
     loadContinuity();
+}
+
+async function regenerateDiaryEntry(id) {
+    if(!confirm('只会使用这篇日记已核实的原始消息来源重生成，并自动保留当前版本。继续？')) return;
+    const el=document.getElementById('continuityPreview');
+    if(el) el.textContent='正在从已核实原文重生成…';
+    try {
+        const data=await continuityJson('/api/continuity/diary/'+id+'/regenerate',{method:'POST'});
+        if(el) el.textContent='重生成完成。来源消息：'+(data.source_message_ids||[]).join('、');
+        loadContinuity();
+    } catch(e){ if(el) el.textContent='重生成失败：'+e.message; }
 }
 
 async function createTopicCard() {
@@ -3946,6 +3958,15 @@ async function showContinuityVersions(kind,id) {
         const data=await continuityJson('/api/continuity/'+kind+'/'+id+'/versions');
         const el=document.getElementById('continuityPreview');
         el.textContent=(data.items||[]).map(v=>'v'+v.version+' · '+(v.created_at||'')+' · '+(v.reason||'')+'\n'+JSON.stringify(v.snapshot,null,2)).join('\n\n') || '还没有历史版本。';
+        if ((data.items||[]).length) {
+            const version=prompt('要恢复历史版本的话，输入版本号；只查看请取消。');
+            if(version!==null && version.trim()!=='') {
+                if(!confirm('恢复 v'+version+'？当前内容会先自动保存成一个新历史版本。')) return;
+                await continuityJson('/api/continuity/'+kind+'/'+id+'/restore/'+Number(version),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:'确认恢复版本'})});
+                el.textContent='已恢复 v'+version+'；恢复前的当前内容也已保存到版本历史。';
+                loadContinuity();
+            }
+        }
     } catch(e){ document.getElementById('continuityPreview').textContent='读取版本失败：'+e.message; }
 }
 
