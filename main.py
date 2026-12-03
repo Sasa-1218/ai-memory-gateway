@@ -2125,6 +2125,9 @@ async def build_partitioned_messages(
     
     if current_user_msg:
         parts = [build_time_injection()]
+        io_text = await build_io_context_text(session_id) if user_message else ""
+        if io_text:
+            parts.append(io_text)
         
         mem_text = ""
         experience_text = ""
@@ -2152,6 +2155,11 @@ async def build_partitioned_messages(
                 parts.append(mem_text)
             if experience_text:
                 parts.append(experience_text)
+        if cache_diag is not None:
+            cache_diag["io_chars"] = len(io_text)
+            cache_diag["memory_chars"] = len(mem_text)
+            cache_diag["experience_chars"] = len(experience_text)
+            cache_diag["current_user_original_chars"] = len(user_message or "")
         
         result.append({
             "role": "user",
@@ -2205,6 +2213,9 @@ async def _build_basic_cached(
     
     if current_user_msg:
         parts = [build_time_injection()]
+        io_text = await build_io_context_text(get_active_session_id()) if user_message else ""
+        if io_text:
+            parts.append(io_text)
         
         mem_text = ""
         experience_text = ""
@@ -2232,6 +2243,12 @@ async def _build_basic_cached(
                 parts.append(mem_text)
             if experience_text:
                 parts.append(experience_text)
+        
+        if cache_diag is not None:
+            cache_diag["io_chars"] = len(io_text)
+            cache_diag["memory_chars"] = len(mem_text)
+            cache_diag["experience_chars"] = len(experience_text)
+            cache_diag["current_user_original_chars"] = len(user_message or "")
         
         result.append({
             "role": "user",
@@ -4014,6 +4031,86 @@ def _format_io_chat_preview(event_type: str, payload: dict, timezone_name: str =
     return "；".join(parts)
 
 
+async def build_io_context_text(session_id: str) -> str:
+    """Build a bounded, opt-in latest-state block from IO events.
+
+    Ingest and chat injection are intentionally independent. The block is
+    injected only every configured number of user rounds and only after at
+    least one usable IO preview exists.
+    """
+    if not IO_CONTEXT_CHAT_ENABLED or not session_id:
+        return ""
+    try:
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            user_count = await conn.fetchval(
+                "SELECT COUNT(*) FROM conversations WHERE session_id=$1 AND role='user'",
+                session_id,
+            )
+        round_no = int(user_count or 0) + 1
+        key = "io_context_chat_last_round:" + session_id
+        previous_raw = await get_gateway_config(key, "0")
+        try:
+            previous_round = int(previous_raw or 0)
+        except (TypeError, ValueError):
+            previous_round = 0
+        if previous_round and round_no - previous_round < IO_CONTEXT_CHAT_EVERY_ROUNDS:
+            return ""
+
+        rows = await get_recent_io_context_events(24)
+        seen_types = set()
+        lines = []
+        for raw in rows:
+            row = dict(raw)
+            event_type = str(row.get("event_type") or "").strip()
+            if not event_type or event_type in seen_types:
+                continue
+            payload = _io_payload_value(row.get("payload"))
+            preview = _format_io_chat_preview(event_type, payload, row.get("timezone") or "")
+            if not preview:
+                continue
+            seen_types.add(event_type)
+            observed = row.get("observed_at")
+            observed_label = ""
+            if observed:
+                try:
+                    dt = observed if isinstance(observed, datetime) else datetime.fromisoformat(str(observed).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    local = dt.astimezone(timezone(timedelta(hours=TIMEZONE_HOURS)))
+                    observed_label = local.strftime("%m-%d %H:%M") + " "
+                except Exception:
+                    observed_label = ""
+            lines.append(f"- {observed_label}{preview}")
+            if len(lines) >= 8:
+                break
+        if not lines:
+            return ""
+
+        head = (
+            "<当前生活感知>\n"
+            "以下是设备/环境最近上报的状态，只作为当下背景线索；"
+            "用户本轮明确说的话优先，旧数据不能覆盖当前事实。\n"
+        )
+        tail = "\n</当前生活感知>"
+        selected = []
+        used = len(head) + len(tail)
+        for line in lines:
+            extra = len(line) + (1 if selected else 0)
+            if used + extra > IO_CONTEXT_CHAT_MAX_CHARS:
+                continue
+            selected.append(line)
+            used += extra
+        if not selected:
+            return ""
+        text = head + "\n".join(selected) + tail
+        await set_gateway_config(key, str(round_no))
+        return text
+    except Exception as exc:
+        print(f"[io-chat] skipped {type(exc).__name__}", flush=True)
+        return ""
+
+
 def _format_io_payload_details(payload: dict) -> list[dict]:
     payload = _io_payload_value(payload)
     details = []
@@ -5135,8 +5232,13 @@ async def chat_completions(request: Request):
         )
         messages = filtered_client_system + [m for m in messages if m.get("role") != "system"]
         memory_block = ""
+        io_text = await build_io_context_text(get_active_session_id()) if user_message else ""
+        if io_text:
+            memory_block = io_text
         if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
-            memory_block = await build_system_prompt_with_memories(user_message)
+            normal_memory = await build_system_prompt_with_memories(user_message)
+            if normal_memory:
+                memory_block = (memory_block + "\n\n" + normal_memory) if memory_block else normal_memory
 
         if EXPERIENCE_RECALL_ENABLED and user_message:
             experience_text = await build_experience_recall(user_message, get_active_session_id())
