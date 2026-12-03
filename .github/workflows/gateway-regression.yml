@@ -6,6 +6,7 @@ on:
       - fix/multimodal-images
       - fix/aru-context-toolchain
       - candidate/summary-aru-2026-12-02
+      - fix/dashboard-clarity-calendar-2026-12-03
   pull_request:
     branches:
       - main
