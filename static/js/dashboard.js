@@ -3869,32 +3869,47 @@ function _diaryCoversDate(entry, ymd) {
     const end=String(entry.date_end||entry.date_start||'');
     return !!start && start<=ymd && ymd<=end;
 }
-function changeContinuityMonth(delta) {
+function changeContinuityYear(delta) {
     if(!_continuityCalendarMonth) {
-        const today=_parseYmd(_beijingTodayYmd());
-        _continuityCalendarMonth=new Date(Date.UTC(today.getUTCFullYear(),today.getUTCMonth(),1));
+        const d=_parseYmd(_beijingTodayYmd());
+        _continuityCalendarMonth=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1));
     }
     _continuityCalendarMonth=new Date(Date.UTC(
-        _continuityCalendarMonth.getUTCFullYear(),
-        _continuityCalendarMonth.getUTCMonth()+delta,1
+        _continuityCalendarMonth.getUTCFullYear()+delta,
+        _continuityCalendarMonth.getUTCMonth(),1
     ));
+    renderContinuityCalendar();
+}
+function selectContinuityMonth(monthIndex) {
+    if(!_continuityCalendarMonth) {
+        const d=_parseYmd(_beijingTodayYmd());
+        _continuityCalendarMonth=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1));
+    }
+    _continuityCalendarMonth=new Date(Date.UTC(_continuityCalendarMonth.getUTCFullYear(),monthIndex,1));
     renderContinuityCalendar();
 }
 function selectContinuityDate(ymd) {
     _continuitySelectedDate=ymd;
+    const d=_parseYmd(ymd);
+    _continuityCalendarMonth=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1));
     renderContinuityCalendar();
     renderContinuitySelectedDay();
 }
 function renderContinuityCalendar() {
     const grid=document.getElementById('continuityCalendar');
-    const title=document.getElementById('continuityCalendarTitle');
-    if(!grid||!title) return;
+    const yearLabel=document.getElementById('continuityCalendarYear');
+    const monthButtons=document.getElementById('continuityMonthButtons');
+    if(!grid||!yearLabel||!monthButtons) return;
     if(!_continuityCalendarMonth) {
         const today=_parseYmd(_beijingTodayYmd());
         _continuityCalendarMonth=new Date(Date.UTC(today.getUTCFullYear(),today.getUTCMonth(),1));
     }
     const y=_continuityCalendarMonth.getUTCFullYear(), m=_continuityCalendarMonth.getUTCMonth();
-    title.textContent=y+'年'+(m+1)+'月';
+    yearLabel.textContent=y+' 年';
+    monthButtons.innerHTML=Array.from({length:12},(_,i)=>
+        '<button type="button" class="summary-month-btn'+(i===m?' active':'')+'" onclick="selectContinuityMonth('+i+')">'+(i+1)+'月</button>'
+    ).join('');
+
     const first=new Date(Date.UTC(y,m,1));
     const mondayIndex=(first.getUTCDay()+6)%7;
     const start=new Date(Date.UTC(y,m,1-mondayIndex));
@@ -3904,13 +3919,18 @@ function renderContinuityCalendar() {
         const date=new Date(start.getTime()+i*86400000);
         const ymd=_ymdUTC(date);
         const items=_continuityDiaryItems.filter(x=>_diaryCoversDate(x,ymd));
-        const cls=['continuity-day'];
+        const cls=['summary-day'];
         if(date.getUTCMonth()!==m) cls.push('is-other');
         if(ymd===today) cls.push('is-today');
         if(ymd===_continuitySelectedDate) cls.push('is-selected');
+        const tags=items.slice(0,2).map(x=>{
+            const range=(x.date_end||x.date_start)!==(x.date_start||'');
+            const label=(x.title||'摘要').replace(/[【】]/g,'').slice(0,14);
+            return '<span class="summary-day-tag'+(range?' range':'')+'">'+continuityEscape(label)+'</span>';
+        }).join('');
         html+='<button type="button" class="'+cls.join(' ')+'" onclick="selectContinuityDate(\''+ymd+'\')">'+
-              '<div class="continuity-day-number">'+date.getUTCDate()+'</div>'+
-              (items.length?'<div class="continuity-day-dots">'+Array(Math.min(items.length,4)).fill('<span class="continuity-day-dot"></span>').join('')+'</div><div class="continuity-day-count">'+items.length+'段</div>':'')+
+              '<span class="summary-day-number">'+date.getUTCDate()+'</span>'+
+              (items.length?'<div class="summary-day-tags">'+tags+(items.length>2?'<span class="summary-day-tag">+'+(items.length-2)+' 段</span>':'')+'</div>':'')+
               '</button>';
     }
     grid.innerHTML=html;
@@ -3921,23 +3941,91 @@ function renderContinuitySelectedDay() {
     if(!box||!title) return;
     const ymd=_continuitySelectedDate||_beijingTodayYmd();
     _continuitySelectedDate=ymd;
-    title.textContent=ymd+' 的日记';
+    const [y,m,d]=ymd.split('-').map(Number);
+    title.textContent=y+' 年 '+m+' 月 '+d+' 日';
     const items=_continuityDiaryItems.filter(x=>_diaryCoversDate(x,ymd));
     box.innerHTML=items.map(x =>
-        '<div class="memory-card"><div><strong>'+continuityEscape(x.title||'当天记录')+'</strong> <span class="badge">v'+x.version+'</span></div>'+
-        (x.date_end!==x.date_start?'<div style="font-size:12px;color:var(--text-muted);margin-top:4px;">跨日：'+continuityEscape(x.date_start)+' 至 '+continuityEscape(x.date_end)+'</div>':'')+
-        '<div style="white-space:pre-wrap;margin-top:6px;">'+continuityEscape(x.content)+'</div>'+
-        '<div class="memory-actions">'+((x.source_message_ids||[]).length?'<button class="btn btn-sm btn-secondary" onclick="regenerateDiaryEntry('+x.id+')">按原聊天重新生成这篇</button>':'')+
-        '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'diary\','+x.id+')">查看历史版本</button></div></div>'
-    ).join('') || '<p class="empty-state">这一天还没有日记。</p>';
+        '<div class="summary-entry">'+
+        '<div class="summary-entry-title">'+continuityEscape(x.title||'当日摘要')+'</div>'+
+        (x.date_end!==x.date_start?'<div class="summary-meta">跨日摘要 · '+continuityEscape(x.date_start)+' 至 '+continuityEscape(x.date_end)+'</div>':'')+
+        '<div class="summary-entry-text">'+continuityEscape(x.content)+'</div>'+
+        '<div class="memory-actions" style="margin-top:8px;">'+((x.source_message_ids||[]).length?'<button class="btn btn-sm btn-secondary" onclick="regenerateDiaryEntry('+x.id+')">按原聊天重新生成</button>':'')+
+        '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'diary\','+x.id+')">历史版本</button></div>'+
+        '</div>'
+    ).join('') || '<div class="summary-empty">这一天暂时没有摘要。摘要每 8 轮生成一次，有明确日期的段落会自动出现在这里。</div>';
+}
+function _topicStatusLabel(status) {
+    return ({active:'进行中',sleeping:'暂时搁置',completed:'已完成',archived:'已归档'})[status]||status||'';
+}
+function _todoStatusLabel(status) {
+    return ({pending:'未完成',needs_confirmation:'待确认',completed:'已完成',cancelled:'已取消',changed:'已变更'})[status]||status||'';
+}
+function _renderTopicPool(items) {
+    const el=document.getElementById('topicList');
+    if(!el) return;
+    const visible=(items||[]).filter(x=>x.status==='active'||x.status==='sleeping');
+    el.innerHTML=visible.map(x =>
+        '<div class="summary-topic-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(_topicStatusLabel(x.status))+'</span></div>'+
+        '<div style="margin-top:5px;font-size:13px;line-height:1.55;">'+continuityEscape(x.current_state||x.background||'暂时没有状态说明')+'</div>'+
+        ((x.pending_questions||[]).length?'<div class="summary-meta">还没说完：'+continuityEscape((x.pending_questions||[]).join('、'))+'</div>':'')+
+        ((x.next_steps||[]).length?'<div class="summary-meta">接下来：'+continuityEscape((x.next_steps||[]).join('、'))+'</div>':'')+
+        '<div class="memory-actions" style="margin-top:7px;"><button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'topic\','+x.id+')">看变化历史</button></div></div>'
+    ).join('') || '<div class="summary-empty">现在没有正在持续的话题。之后 AI 每天只看新增聊天，有持续进展时会更新这里。</div>';
+}
+function _renderTodos(items) {
+    const el=document.getElementById('todoList');
+    if(!el) return;
+    const visible=(items||[]).filter(x=>x.status==='pending'||x.status==='needs_confirmation'||x.status==='changed');
+    el.innerHTML=visible.map(x =>
+        '<div class="summary-todo-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(_todoStatusLabel(x.status))+'</span></div>'+
+        (x.details?'<div style="margin-top:5px;font-size:13px;line-height:1.55;">'+continuityEscape(x.details)+'</div>':'')+
+        '<div class="memory-actions" style="margin-top:7px;">'+
+        '<button class="btn btn-sm btn-secondary" onclick="setTodoStatus(\''+continuityEscape(x.stable_id)+'\',\''+continuityEscape(x.title)+'\',\''+continuityEscape(x.details)+'\',\'completed\')">完成</button>'+
+        '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'todo\','+x.id+')">看变化历史</button></div></div>'
+    ).join('') || '<div class="summary-empty">现在没有需要继续处理的待办。完成或取消的事项不会一直占着这里。</div>';
+}
+function _applyContinuitySettingsState(settings) {
+    const s=settings||{};
+    const recent=document.getElementById('continuityQuickRecentDays');
+    if(recent) {
+        const v=String(s.CONTINUITY_RECENT_DAYS||2);
+        if([...recent.options].some(o=>o.value===v)) recent.value=v;
+    }
+    const sync=document.getElementById('summaryAutoSyncStatus');
+    const org=document.getElementById('summaryOrganizerStatus');
+    if(sync) sync.textContent=s.DIARY_AUTO_SYNC_SUMMARY_ENABLED===false?'摘要日历自动写入：关闭':'摘要日历自动写入：开启';
+    if(org) org.textContent=s.CONTINUITY_AUTO_ORGANIZE_ENABLED===false?'话题池 / 待办整理：关闭':'话题池 / 待办每日整理：开启';
+}
+async function saveContinuityQuickSettings() {
+    const days=parseInt(document.getElementById('continuityQuickRecentDays')?.value||'2',10);
+    const payload={
+        CONTINUITY_CONTEXT_ENABLED:true,
+        CONTINUITY_RECENT_DAYS:days,
+        CONTINUITY_INCLUDE_TOPICS:true,
+        CONTINUITY_INCLUDE_TODOS:true,
+        DIARY_AUTO_SYNC_SUMMARY_ENABLED:true,
+        CONTINUITY_AUTO_ORGANIZE_ENABLED:true,
+        CONTINUITY_AUTO_POLL_MINUTES:1440
+    };
+    try {
+        const resp=await fetch('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        const data=await resp.json();
+        if(!resp.ok||data.error) throw new Error(data.detail||data.error||('HTTP '+resp.status));
+        _applyContinuitySettingsState(payload);
+        const el=document.getElementById('continuityPreview');
+        if(el) el.textContent='已保存：摘要自动进入日历；Rora 每轮自动读取最近 '+days+' 天；话题池和待办每天增量整理一次。';
+    } catch(e) {
+        alert('连续摘要设置保存失败：'+e.message);
+    }
 }
 
 async function loadContinuity() {
     try {
-        const [diary,topics,todos] = await Promise.all([
-            continuityJson('/api/continuity/diary?limit=200'),
+        const [diary,topics,todos,settingsResp] = await Promise.all([
+            continuityJson('/api/continuity/diary?limit=1000'),
             continuityJson('/api/continuity/topics?limit=200'),
             continuityJson('/api/continuity/todos?limit=300'),
+            fetch('/api/settings').then(r=>r.json()),
         ]);
         _continuityDiaryItems=diary.items||[];
         if(!_continuitySelectedDate) _continuitySelectedDate=_beijingTodayYmd();
@@ -3947,31 +4035,19 @@ async function loadContinuity() {
         }
         renderContinuityCalendar();
         renderContinuitySelectedDay();
+        _renderTopicPool(topics.items||[]);
+        _renderTodos(todos.items||[]);
+        _applyContinuitySettingsState(settingsResp.settings||{});
 
         const d=document.getElementById('diaryList');
         if(d) d.innerHTML=_continuityDiaryItems.map(x =>
             '<div class="memory-card"><div><strong>'+continuityEscape(x.date_start+(x.date_end!==x.date_start?' 至 '+x.date_end:''))+
             (x.title?' · '+x.title:'')+'</strong> <span class="badge">v'+x.version+'</span></div>'+
             '<div style="white-space:pre-wrap;margin-top:6px;">'+continuityEscape(x.content)+'</div></div>'
-        ).join('') || '<p class="empty-state">还没有日历日记。</p>';
-
-        const t=document.getElementById('topicList');
-        if(t) t.innerHTML=(topics.items||[]).map(x =>
-            '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.status)+'</span> <span class="badge">v'+x.version+'</span></div>'+
-            '<div style="margin-top:6px;">'+continuityEscape(x.current_state||x.background||'')+'</div>'+
-            ((x.next_steps||[]).length?'<div style="margin-top:6px;color:var(--text-muted);">下一步：'+continuityEscape((x.next_steps||[]).join('、'))+'</div>':'')+
-            '<div class="memory-actions"><button class="btn btn-sm btn-secondary" onclick="setTopicStatus(\''+continuityEscape(x.topic_id)+'\',\''+continuityEscape(x.title)+'\',\'completed\')">标记完成</button>'+
-            '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'topic\','+x.id+')">历史版本</button></div></div>'
-        ).join('') || '<p class="empty-state">还没有话题池内容。</p>';
-        const td=document.getElementById('todoList');
-        if(td) td.innerHTML=(todos.items||[]).map(x =>
-            '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.status)+'</span> <span class="badge">v'+x.version+'</span></div>'+
-            (x.details?'<div style="margin-top:6px;">'+continuityEscape(x.details)+'</div>':'')+
-            '<div class="memory-actions">'+(x.status!=='completed'?'<button class="btn btn-sm btn-secondary" onclick="setTodoStatus(\''+continuityEscape(x.stable_id)+'\',\''+continuityEscape(x.title)+'\',\''+continuityEscape(x.details)+'\',\'completed\')">完成</button>':'')+
-            '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'todo\','+x.id+')">历史版本</button></div></div>'
-        ).join('') || '<p class="empty-state">还没有待办。</p>';
+        ).join('') || '<p class="empty-state">还没有摘要日期索引。</p>';
     } catch(e) {
-        const el=document.getElementById('continuityPreview'); if(el) el.textContent='读取失败：'+e.message;
+        const el=document.getElementById('continuityPreview');
+        if(el) el.textContent='连续摘要读取失败：'+e.message;
     }
 }
 
