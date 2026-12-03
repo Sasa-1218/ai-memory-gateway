@@ -691,6 +691,13 @@
                     <div id="conv-pagination" style="display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 16px;"></div>
                 </div>
 
+                <details class="card" style="margin:16px 0;" id="conversationRecyclePanel">
+                    <summary style="cursor:pointer;font-weight:600;" onclick="loadConversationRecycleBin()">对话回收站（可恢复）</summary>
+                    <p class="section-desc">删除整个对话后会暂存原始消息与摘要状态，支持恢复。永久清除需要额外确认。</p>
+                    <button class="btn btn-secondary" type="button" onclick="loadConversationRecycleBin()">刷新回收站</button>
+                    <div id="conversationRecycleList" style="margin-top:12px;">展开后加载</div>
+                </details>
+
                 <!-- 对话详情（点击列表项后展开） -->
                 <div id="conv-detail-panel" class="card" style="display: none;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
@@ -1046,6 +1053,46 @@
                         <label>提取间隔轮数 (MEMORY_EXTRACT_INTERVAL)</label>
                         <input type="number" id="set-MEMORY_EXTRACT_INTERVAL" class="input" min="0" max="20">
                         <small class="form-hint">0=关闭提取，1=每轮，N=每N轮</small>
+                    </div>
+                </div>
+
+                <div class="card settings-card">
+                    <h3 class="settings-group-title">固定记忆 · 稳定注入</h3>
+                    <p class="section-desc">仅注入你在记忆管理中手动固定的活跃记忆。最多4条、900字；默认关闭，不自动固定，也不修改历史记忆。</p>
+                    <div class="settings-field settings-toggle-row">
+                        <label for="set-MEMORY_PINNED_ENABLED">允许固定记忆参与聊天</label>
+                        <label class="toggle"><input type="checkbox" id="set-MEMORY_PINNED_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                </div>
+
+                <div class="card settings-card">
+                    <h3 class="settings-group-title">记忆二次排序 · 可选付费</h3>
+                    <p class="section-desc">默认关闭。开启后对最多20条检索候选做第二次相关性筛选，可能产生额外 API 费用；供应商不可用时自动保留原搜索结果。需先配置支持的 Rerank 模型和密钥。</p>
+                    <div class="settings-field settings-toggle-row">
+                        <label for="set-MEMORY_RERANK_ENABLED">启用记忆二次排序</label>
+                        <label class="toggle"><input type="checkbox" id="set-MEMORY_RERANK_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field">
+                        <label for="set-MEMORY_RERANK_MODEL">Rerank 模型 ID（非聊天模型）</label>
+                        <input id="set-MEMORY_RERANK_MODEL" type="text" class="input" placeholder="填写服务商支持的模型 ID">
+                    </div>
+                </div>
+
+                <div class="card settings-card">
+                    <h3 class="settings-group-title">专有名词词典</h3>
+                    <p class="section-desc">可选。为你自己的独特名称设置检索别名，例如 {"猫耳簪":["簪子","樱花簪"]}。匹配到原词时才扩展关键词，不修改原消息或记忆；最多80组。</p>
+                    <div class="settings-field">
+                        <label for="set-MEMORY_QUERY_ALIASES_JSON">词典 JSON</label>
+                        <textarea id="set-MEMORY_QUERY_ALIASES_JSON" class="input" rows="4" maxlength="8000" placeholder='{"猫耳簪":["簪子","樱花簪"]}'></textarea>
+                    </div>
+                </div>
+
+                <div class="card settings-card">
+                    <h3 class="settings-group-title">来源核实与保守去重</h3>
+                    <p class="section-desc">仅在来源会话相同、且文字完全相同或原始消息来源高度重合时去重。旧记忆不会根据相似文字猜测原始消息；默认关闭。</p>
+                    <div class="settings-field settings-toggle-row">
+                        <label for="set-MEMORY_DEDUP_ENABLED">启用保守记忆去重</label>
+                        <label class="toggle"><input type="checkbox" id="set-MEMORY_DEDUP_ENABLED"><span class="toggle-slider"></span></label>
                     </div>
                 </div>
 
