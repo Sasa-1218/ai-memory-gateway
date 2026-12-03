@@ -5292,18 +5292,34 @@ async def chat_completions(request: Request):
         )
         messages = filtered_client_system + [m for m in messages if m.get("role") != "system"]
         memory_block = ""
+        experience_text = ""
         io_text = await build_io_context_text(get_active_session_id()) if user_message else ""
+        if _shared_recall_budget_active():
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, get_active_session_id())
+            remaining = max(0, SHARED_RECALL_MAX_CHARS - len(experience_text)
+                            - (2 if experience_text else 0))
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                memory_block = await build_system_prompt_with_memories(
+                    user_message, max_chars=remaining,
+                )
+            from recall_budget import combine_recall_blocks
+            memory_block = combine_recall_blocks(
+                memory_block, experience_text, max_chars=SHARED_RECALL_MAX_CHARS,
+            )
+        else:
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                memory_block = await build_system_prompt_with_memories(user_message)
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, get_active_session_id())
+                if experience_text:
+                    memory_block = (memory_block + "\n\n" + experience_text) if memory_block else experience_text
         if io_text:
-            memory_block = io_text
-        if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
-            normal_memory = await build_system_prompt_with_memories(user_message)
-            if normal_memory:
-                memory_block = (memory_block + "\n\n" + normal_memory) if memory_block else normal_memory
-
-        if EXPERIENCE_RECALL_ENABLED and user_message:
-            experience_text = await build_experience_recall(user_message, get_active_session_id())
-            if experience_text:
-                memory_block = (memory_block + "\n\n" + experience_text) if memory_block else experience_text
+            memory_block = (io_text + "\n\n" + memory_block) if memory_block else io_text
+        cache_diag["io_chars"] = len(io_text)
+        cache_diag["memory_chars"] = max(0, len(memory_block) - len(io_text) - (2 if io_text and memory_block != io_text else 0))
+        cache_diag["experience_chars"] = len(experience_text)
+        cache_diag["current_user_original_chars"] = len(user_message or "")
 
         has_system = any(msg.get("role") == "system" for msg in messages)
 
