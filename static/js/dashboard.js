@@ -3736,9 +3736,9 @@ const _SETTINGS_FIELDS = {
     str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING',
           'CACHE_SUMMARY_MODEL', 'SUMMARY_API_BASE_URL', 'SUMMARY_API_KEY', 'CACHE_PARTITION_TRIGGER', 'EMBEDDING_API_KEY', 'EMBEDDING_BASE_URL', 'EMBEDDING_MODEL', 'REASONING_EFFORT',
          'role_display_user', 'role_display_assistant'],
-    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM'],
+    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS'],
     float: ['MIN_SCORE_THRESHOLD'],
-    bool: ['MEMORY_ENABLED', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_SYSTEM_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
+    bool: ['MEMORY_ENABLED', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'IO_CONTEXT_INGEST_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
     text: ['systemPrompt'],
@@ -3855,12 +3855,16 @@ async function loadClientSystemDiagnostic() {
             el.textContent = '还没有捕获到客户端 System。先开启“捕获最近一次客户端 System”，保存设置后，从想检查的客户端发送一条消息。';
             return;
         }
+        const seg = last.segments || {};
         el.textContent =
-            '注入：' + (data.passthrough ? '开启' : '关闭') + '\n' +
+            '客户端基础 System：' + (data.base_passthrough ? '开启' : '关闭') + '\n' +
+            'World lore：' + (data.worldbook_passthrough ? '开启' : '关闭') + '\n' +
+            'Aru 组件说明：' + (data.aru_components_passthrough ? '开启' : '关闭') + '\n' +
             '捕获：' + (data.capture_enabled ? '开启' : '关闭') + '\n' +
             '时间：' + last.captured_at + '\n' +
             '数量：' + (last.count ?? 0) + ' 条\n' +
-            '字符：' + (last.chars ?? 0) + '\n' +
+            '总字符：' + (last.chars ?? 0) + '\n' +
+            '分段字符：基础 ' + (seg.base_chars ?? 0) + ' / 世界书 ' + (seg.world_lore_chars ?? 0) + ' / 组件 ' + (seg.aru_component_chars ?? 0) + '\n' +
             'Hash：' + (last.hash || '') + '\n\n' +
             (last.content || '[空]');
     } catch (e) {
