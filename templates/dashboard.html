@@ -252,94 +252,123 @@
             <!-- 记忆提取预览 Section -->
             <section id="section-continuity" class="section">
                 <style>
-                    .continuity-calendar-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
-                    .continuity-calendar-title{font-size:18px;font-weight:700}
-                    .continuity-weekdays,.continuity-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
-                    .continuity-weekdays div{text-align:center;font-size:12px;color:var(--text-muted);padding:4px}
-                    .continuity-day{min-height:72px;border:1px solid var(--border);border-radius:10px;background:var(--bg-card);padding:7px;text-align:left;cursor:pointer;position:relative;color:var(--text)}
-                    .continuity-day:hover{border-color:var(--primary)}
-                    .continuity-day.is-other{opacity:.38}
-                    .continuity-day.is-selected{outline:2px solid var(--primary);outline-offset:-2px}
-                    .continuity-day.is-today .continuity-day-number{font-weight:800}
-                    .continuity-day-number{font-size:13px}
-                    .continuity-day-dots{display:flex;gap:3px;flex-wrap:wrap;margin-top:8px}
-                    .continuity-day-dot{width:6px;height:6px;border-radius:50%;background:var(--primary)}
-                    .continuity-day-count{font-size:11px;color:var(--text-muted);margin-top:5px}
-                    .continuity-subnav{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
-                    .continuity-advanced summary{cursor:pointer;font-weight:650;padding:4px 0}
-                    @media(max-width:640px){.continuity-day{min-height:58px;padding:5px}.continuity-calendar-grid,.continuity-weekdays{gap:3px}}
+                    .summary-wrap{background:radial-gradient(circle at top left,#fbe7ff 0,#fdf5ff 30%,#ffeef7 70%,#fdf9ff 100%);border:1px solid rgba(210,185,245,.65);border-radius:22px;padding:14px;box-shadow:0 10px 30px rgba(90,60,140,.09)}
+                    .summary-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+                    .summary-topbar h2{margin:0;font-size:20px;color:#4d3a7f}
+                    .summary-topbar p{margin:4px 0 0;font-size:12px;color:#7c6c9a}
+                    .summary-settings{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+                    .summary-status{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;background:rgba(255,255,255,.78);border:1px solid rgba(210,185,245,.7);font-size:12px;color:#5b477e}
+                    .summary-status-dot{width:8px;height:8px;border-radius:50%;background:#8fbe9b}
+                    .summary-main{display:grid;grid-template-columns:minmax(0,2.25fr) minmax(260px,1fr);gap:12px;align-items:stretch}
+                    .summary-card{background:rgba(255,255,255,.88);border:1px solid rgba(210,185,245,.55);border-radius:18px;box-shadow:0 8px 24px rgba(90,60,140,.08);padding:12px}
+                    .summary-calendar-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+                    .summary-year-nav{display:flex;align-items:center;gap:6px}
+                    .summary-year{font-size:15px;font-weight:700;color:#4d3a7f;min-width:74px;text-align:center}
+                    .summary-months{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+                    .summary-month-btn{border:0;border-radius:999px;padding:4px 8px;background:#f4ecff;color:#6d579d;font-size:11px;cursor:pointer}
+                    .summary-month-btn.active{background:linear-gradient(135deg,#b49dff,#f2a7d8);color:white;box-shadow:0 2px 6px rgba(120,80,180,.22)}
+                    .summary-weekdays,.summary-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+                    .summary-weekdays div{text-align:center;font-size:11px;color:#aa96d8;font-weight:650;padding:3px 0}
+                    .summary-day{min-height:70px;border-radius:12px;padding:6px;background:radial-gradient(circle at top left,#fff7ff 0,#fff 45%);border:1px solid transparent;cursor:pointer;text-align:left;color:#4d3a7f;overflow:hidden}
+                    .summary-day:hover{background:linear-gradient(135deg,#f7ecff,#ffeaf7);border-color:#d7c3ff;transform:translateY(-1px)}
+                    .summary-day.is-other{opacity:.28}
+                    .summary-day.is-selected{border-color:#a375ff;box-shadow:0 0 0 1px #a375ff inset,0 3px 10px rgba(120,80,190,.18)}
+                    .summary-day.is-today .summary-day-number{background:#fff0f7;border-color:#f2a7d8}
+                    .summary-day-number{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;border-radius:999px;font-weight:700;font-size:12px;border:1px solid transparent}
+                    .summary-day-tags{display:flex;flex-direction:column;gap:3px;margin-top:4px}
+                    .summary-day-tag{font-size:9px;line-height:1.35;border-radius:999px;padding:1px 5px;background:#eee1ff;color:#5d4a92;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+                    .summary-day-tag.range{background:#ffe7cf;color:#9c5a24}
+                    .summary-detail-title{font-size:16px;font-weight:700;color:#3f2b70;margin-bottom:4px}
+                    .summary-detail-sub{font-size:12px;color:#8a79af;margin-bottom:9px}
+                    .summary-entry{padding:9px;border-radius:12px;background:#fef9ff;border:1px solid #eadbff;margin-bottom:8px}
+                    .summary-entry-title{font-weight:700;color:#5b477e;font-size:13px}
+                    .summary-entry-text{white-space:pre-wrap;font-size:13px;line-height:1.6;color:#3c305c;margin-top:5px}
+                    .summary-empty{color:#aa96c6;font-size:12px;padding:12px 4px}
+                    .summary-below{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+                    .summary-panel-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+                    .summary-panel-title h3{margin:0;font-size:15px;color:#4d3a7f}
+                    .summary-panel-title small{color:#8a79af}
+                    .summary-topic-card,.summary-todo-card{padding:9px 10px;border-radius:12px;background:#fffafd;border:1px solid #eadbff;margin-top:7px}
+                    .summary-topic-card strong,.summary-todo-card strong{color:#4d3a7f}
+                    .summary-meta{font-size:11px;color:#8a79af;margin-top:5px}
+                    .summary-advanced{margin-top:12px}
+                    .summary-advanced summary{cursor:pointer;color:#6d579d;font-weight:700}
+                    @media(max-width:900px){.summary-main,.summary-below{grid-template-columns:1fr}.summary-day{min-height:62px}}
+                    @media(max-width:640px){.summary-wrap{padding:10px}.summary-months{justify-content:flex-start}.summary-day{min-height:54px;padding:4px}.summary-day-tag{display:none}.summary-weekdays,.summary-calendar-grid{gap:3px}}
                 </style>
+
                 <div class="section-header">
-                    <h1>日历</h1>
-                    <p class="section-desc">这里按北京时间看每天发生过什么。日记由摘要/聊天自动整理为主；手动新增、信息卡、待办和长期资料都收在下面的“高级管理”里，不需要你日常逐项填写。</p>
+                    <h1>连续摘要</h1>
+                    <p class="section-desc">这是原来的近期摘要换一种更好翻看的日期视图。摘要仍由系统每 8 轮自动生成；这里按日期建立索引，不把它另造一套“日历记忆”。</p>
                 </div>
 
-                <div class="card">
-                    <div class="continuity-calendar-head">
-                        <button class="btn btn-secondary btn-sm" type="button" onclick="changeContinuityMonth(-1)">← 上个月</button>
-                        <div id="continuityCalendarTitle" class="continuity-calendar-title">加载中…</div>
-                        <button class="btn btn-secondary btn-sm" type="button" onclick="changeContinuityMonth(1)">下个月 →</button>
-                    </div>
-                    <div class="continuity-weekdays"><div>一</div><div>二</div><div>三</div><div>四</div><div>五</div><div>六</div><div>日</div></div>
-                    <div id="continuityCalendar" class="continuity-calendar-grid"></div>
-                </div>
-
-                <div class="card" style="margin-top:14px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                        <div><h3 id="continuitySelectedDateTitle" style="margin:0;">当天日记</h3>
-                            <small class="form-hint">点上面的日期查看。一天可以有多段；跨天事件会在相关日期都显示，但正文只保存一份。</small>
+                <div class="summary-wrap">
+                    <div class="summary-topbar">
+                        <div>
+                            <h2>摘要日历 ✨🌙</h2>
+                            <p>最近摘要自动流转；旧日期一直保留，需要时再翻回去看。</p>
                         </div>
-                        <button class="btn btn-secondary btn-sm" type="button" onclick="loadContinuity()">刷新</button>
-                    </div>
-                    <div id="continuityDayEntries" style="margin-top:12px;"></div>
-                </div>
-
-                <details class="card continuity-advanced" style="margin-top:14px;">
-                    <summary>高级管理（平时不用管）</summary>
-                    <p class="section-desc">这些是系统内部的维护入口：检查 AI 实际会读到什么、修正单篇日记、管理持续事项或长期资料。它们不会要求你每天手动填写。</p>
-                    <div class="continuity-subnav">
-                        <button class="btn btn-secondary" onclick="previewContinuityContext()">看看下一轮会带入哪些连续记忆</button>
-                        <button class="btn btn-secondary" onclick="previewSummaryDiaryImport()">预览旧摘要导入日历</button>
-                        <button class="btn btn-primary" onclick="executeSummaryDiaryImport()">确认导入明确日期段</button>
-                    </div>
-                    <pre id="continuityPreview" style="white-space:pre-wrap;max-height:360px;overflow:auto;margin-top:10px;"></pre>
-
-                    <details style="margin-top:14px;"><summary>手动补一篇日记</summary>
-                        <p class="section-desc">只用于补录或纠错；正常日记应由摘要/自动整理生成。</p>
-                        <div class="toolbar" style="flex-wrap:wrap;margin-top:10px;"><input id="diaryDate" type="date" class="input">
-                            <input id="diaryTitle" class="input" placeholder="标题（可选）"><input id="diaryContent" class="input" placeholder="正文">
-                            <button class="btn btn-primary" onclick="createDiaryEntry()">新增</button></div>
-                        <div id="diaryList" style="display:none;"></div>
-                    </details>
-
-                    <details style="margin-top:14px;"><summary>持续事项（信息卡）</summary>
-                        <p class="section-desc">信息卡记录一件还在发展的事的“当前状态”，例如搬家、网关开发、求职。系统应更新同一张卡，不该每次聊天都新建一张。</p>
-                        <div class="toolbar" style="flex-wrap:wrap;margin-top:10px;"><input id="topicTitle" class="input" placeholder="主题标题">
-                            <input id="topicState" class="input" placeholder="当前状态"><input id="topicNext" class="input" placeholder="下一步（用｜分隔）">
-                            <button class="btn btn-primary" onclick="createTopicCard()">手动新增</button></div>
-                        <div id="topicList" style="margin-top:12px;"></div>
-                    </details>
-
-                    <details style="margin-top:14px;"><summary>待办</summary>
-                        <p class="section-desc">保存明确的未完成事项、完成/取消/变更状态。它和信息卡可关联，但只保留真正需要后续处理的事。</p>
-                        <div class="toolbar" style="flex-wrap:wrap;margin-top:10px;"><input id="todoTitle" class="input" placeholder="待办标题">
-                            <input id="todoDetails" class="input" placeholder="补充说明（可选）">
-                            <select id="todoStatus" class="select-input"><option value="pending">未完成</option><option value="needs_confirmation">待确认</option><option value="completed">已完成</option><option value="cancelled">取消</option><option value="changed">变更</option></select>
-                            <button class="btn btn-primary" onclick="createTodoItem()">手动新增</button></div>
-                        <div id="todoList" style="margin-top:12px;"></div>
-                    </details>
-
-                    <details style="margin-top:14px;"><summary>长期资料</summary>
-                        <p class="section-desc">放信件、设定、旧聊天档案等需要原文长期保存的内容。它不会每轮自动塞给 Rora，需要时才读取。</p>
-                        <div class="toolbar" style="flex-wrap:wrap;margin-top:10px;">
-                            <input id="documentTitle" class="input" placeholder="标题">
-                            <select id="documentKind" class="select-input"><option value="document">资料</option><option value="letter">信件</option><option value="setting">设定</option><option value="archive">旧聊天档案</option></select>
-                            <input id="documentContent" class="input" placeholder="正文">
-                            <button class="btn btn-primary" onclick="createLongDocument()">保存资料</button>
+                        <div class="summary-settings">
+                            <span class="summary-status"><span class="summary-status-dot"></span><span id="summaryAutoSyncStatus">自动写入摘要日历</span></span>
+                            <span class="summary-status"><span class="summary-status-dot"></span><span id="summaryOrganizerStatus">话题池 / 待办每日整理</span></span>
+                            <label class="summary-status">Rora 自动读取最近
+                                <select id="continuityQuickRecentDays" class="select-input" style="width:auto;padding:2px 20px 2px 6px;margin:0 3px;">
+                                    <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option><option value="7">7</option>
+                                </select>天
+                            </label>
+                            <button class="btn btn-secondary btn-sm" type="button" onclick="saveContinuityQuickSettings()">保存</button>
                         </div>
-                        <div id="documentList" style="margin-top:12px;"></div>
+                    </div>
+
+                    <div class="summary-main">
+                        <div class="summary-card">
+                            <div class="summary-calendar-head">
+                                <div class="summary-year-nav">
+                                    <button class="btn btn-secondary btn-sm" type="button" onclick="changeContinuityYear(-1)">‹</button>
+                                    <div id="continuityCalendarYear" class="summary-year"></div>
+                                    <button class="btn btn-secondary btn-sm" type="button" onclick="changeContinuityYear(1)">›</button>
+                                </div>
+                                <div id="continuityMonthButtons" class="summary-months"></div>
+                            </div>
+                            <div class="summary-weekdays"><div>一</div><div>二</div><div>三</div><div>四</div><div>五</div><div>六</div><div>日</div></div>
+                            <div id="continuityCalendar" class="summary-calendar-grid"></div>
+                        </div>
+
+                        <aside class="summary-card">
+                            <div id="continuitySelectedDateTitle" class="summary-detail-title">请选择日期</div>
+                            <div class="summary-detail-sub">点左侧日期查看当天被摘要记录下来的内容。</div>
+                            <div id="continuityDayEntries"></div>
+                        </aside>
+                    </div>
+
+                    <div class="summary-below">
+                        <div class="summary-card">
+                            <div class="summary-panel-title"><h3>话题池</h3><small>由信息卡实现 · AI 自动更新</small></div>
+                            <p class="section-desc">昨天最后确定的是把“话题池 / 持续进展”合并进同一套信息卡：同一件事只更新一张卡，不再另造重复体系。</p>
+                            <div id="topicList"></div>
+                        </div>
+                        <div class="summary-card">
+                            <div class="summary-panel-title"><h3>待办事项</h3><small>从摘要里的“待继续事项”独立管理</small></div>
+                            <p class="section-desc">只保留以后真的还要继续处理的事项。完成、取消、变更后更新状态，不让旧摘要里的待办永远挂着。</p>
+                            <div id="todoList"></div>
+                        </div>
+                    </div>
+
+                    <details class="summary-card summary-advanced">
+                        <summary>校对与修复工具（平时不用）</summary>
+                        <p class="section-desc">这里只用于核对自动结果、补旧摘要索引或手工纠错。日常使用不需要你自己写日记、建话题、录待办。</p>
+                        <div class="continuity-subnav" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;">
+                            <button class="btn btn-secondary" onclick="previewContinuityContext()">看看下一轮 Rora 实际会读到什么</button>
+                            <button class="btn btn-secondary" onclick="previewSummaryDiaryImport()">预览旧摘要建立日期索引</button>
+                            <button class="btn btn-primary" onclick="executeSummaryDiaryImport()">把旧摘要明确日期导入日历</button>
+                        </div>
+                        <pre id="continuityPreview" style="white-space:pre-wrap;max-height:360px;overflow:auto;margin-top:10px;"></pre>
+                        <details style="margin-top:12px;"><summary>手动补 / 改一条摘要日期索引</summary>
+                            <div class="toolbar" style="flex-wrap:wrap;margin-top:10px;"><input id="diaryDate" type="date" class="input"><input id="diaryTitle" class="input" placeholder="标题"><input id="diaryContent" class="input" placeholder="正文"><button class="btn btn-primary" onclick="createDiaryEntry()">保存</button></div>
+                            <div id="diaryList" style="display:none;"></div>
+                        </details>
                     </details>
-                </details>
+                </div>
             </section>
 
             <section id="section-memory-extraction" class="section">
