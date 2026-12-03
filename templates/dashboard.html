@@ -272,6 +272,15 @@
                         <input id="topicState" class="input" placeholder="当前有效状态"><input id="topicNext" class="input" placeholder="下一步（用｜分隔）">
                         <button class="btn btn-primary" onclick="createTopicCard()">新增主题</button></div>
                     <div id="topicList" style="margin-top:12px;"></div></div>
+                <div class="card" style="margin-top:14px;"><h3>长期资料</h3>
+                    <div class="toolbar" style="flex-wrap:wrap;">
+                        <input id="documentTitle" class="input" placeholder="标题">
+                        <select id="documentKind" class="select-input"><option value="document">资料</option><option value="letter">信件</option><option value="setting">设定</option><option value="archive">旧聊天档案</option></select>
+                        <input id="documentContent" class="input" placeholder="正文">
+                        <button class="btn btn-primary" onclick="createLongDocument()">保存资料</button>
+                    </div>
+                    <div id="documentList" style="margin-top:12px;"></div>
+                </div>
                 <div class="card" style="margin-top:14px;"><h3>统一待办</h3>
                     <div class="toolbar" style="flex-wrap:wrap;"><input id="todoTitle" class="input" placeholder="待办标题">
                         <input id="todoDetails" class="input" placeholder="补充说明（可选）">
