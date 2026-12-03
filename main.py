@@ -7671,6 +7671,28 @@ async def api_batch_delete(request: Request):
         return {"error": str(e)}
 
 
+async def _mcp_read_topic(topic_id: str):
+    rows=await list_topic_cards(None,200)
+    for row in rows:
+        if str(row.get("topic_id") or "")==topic_id:
+            return row
+    return {"exists":False,"topic_id":topic_id}
+
+async def _mcp_read_experience(card_id: int):
+    card=await get_experience_card(card_id)
+    if not card:return {"exists":False,"card_id":card_id}
+    sources=await get_experience_card_source_messages(card_id)
+    return {"exists":True,"card":card,"source_messages":sources[:50]}
+
+async def _mcp_read_summary():
+    sid=get_active_session_id()
+    state=await get_session_cache_state(sid)
+    return {"session_id":sid,"summary_parts":state.get("summary_parts") or [],
+            "a_start_round":state.get("a_start_round") or 0,
+            "summary_checkpoint_user_id":state.get("summary_checkpoint_user_id"),
+            "updated_at":state.get("updated_at")}
+
+
 @app.post("/mcp")
 async def mcp_readonly_endpoint(request: Request):
     """Stateless JSON-RPC MCP subset; disabled by default and key-gated."""
@@ -7687,6 +7709,12 @@ async def mcp_readonly_endpoint(request: Request):
         reply = await dispatch(
             body, search=search_memories,
             lineage=_db_module.get_memory_lineage_readonly,
+            original_search=_db_module.search_original_messages_readonly,
+            diary=list_diary_entries,
+            topics=list_topic_cards,
+            topic=_mcp_read_topic,
+            experience=_mcp_read_experience,
+            summary=_mcp_read_summary,
         )
         if reply is None:
             return Response(status_code=202, headers={"Cache-Control": "no-store"})
