@@ -1485,12 +1485,9 @@
                     <div class="settings-field">
                         <label>生活感知最多多久接收一次</label>
                         <select id="set-IO_CONTEXT_INGEST_INTERVAL_SECONDS" class="input">
-                            <option value="86400">每天一次（按我们的计划）</option>
-                            <option value="43200">每12小时一次</option>
-                            <option value="3600">每小时一次</option>
-                            <option value="0">不限频（不推荐）</option>
+                            <option value="86400">每天一次</option>
                         </select>
-                        <small class="form-hint">这个频率只控制外部状态写入，不会调用聊天模型。我们目前按“一天一次”使用。</small>
+                        <small class="form-hint">已经按我们的约定固定为每24小时最多接收一次，不再让你填写“多少秒”。它只控制外部状态写入，不会调用聊天模型。</small>
                     </div>
                     <div class="settings-field settings-toggle-row">
                         <div><label>普通聊天时让 Rora 看见最近的生活感知</label><small class="form-hint">“接收数据”和“给 Rora 看”是两个开关。关闭这里，状态仍可保存，但不会自动塞进聊天；你这一轮亲口说的内容永远优先。</small></div>
