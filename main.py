@@ -136,6 +136,10 @@ CONTINUITY_MAX_CHARS = max(0, min(int(os.getenv("CONTINUITY_MAX_CHARS", "3500"))
 CONTINUITY_INCLUDE_TOPICS = os.getenv("CONTINUITY_INCLUDE_TOPICS", "true").lower() == "true"
 CONTINUITY_INCLUDE_TODOS = os.getenv("CONTINUITY_INCLUDE_TODOS", "true").lower() == "true"
 DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "false").lower() == "true"
+CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "false").lower() == "true"
+CONTINUITY_AUTO_POLL_MINUTES = max(5, min(int(os.getenv("CONTINUITY_AUTO_POLL_MINUTES", "60")), 1440))
+CONTINUITY_AUTO_SILENCE_MINUTES = max(10, min(int(os.getenv("CONTINUITY_AUTO_SILENCE_MINUTES", "180")), 1440))
+CONTINUITY_AUTO_BATCH_LIMIT = max(8, min(int(os.getenv("CONTINUITY_AUTO_BATCH_LIMIT", "80")), 300))
 
 # Cloudflare Access：用于 Dashboard 页面和 Dashboard 私有接口
 # CF_ACCESS_TEAM_DOMAIN 示例：https://your-team.cloudflareaccess.com
@@ -551,6 +555,7 @@ async def lifespan(app: FastAPI):
     """应用启动时初始化数据库，关闭时断开连接"""
     global PARTITION_SESSION_ID
     experience_auto_task = None
+    continuity_auto_task = None
     if MEMORY_ENABLED:
         try:
             await init_tables()
@@ -610,6 +615,10 @@ async def lifespan(app: FastAPI):
                         "CONTINUITY_INCLUDE_TOPICS": lambda v: _parse_bool(v),
                         "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
                         "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
+                        "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
+                        "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(5, min(int(v), 1440)),
+                        "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+                        "CONTINUITY_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 300)),
                         "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
                         "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
                         "SUMMARY_API_BASE_URL": str, "SUMMARY_API_KEY": str,
@@ -662,6 +671,7 @@ async def lifespan(app: FastAPI):
                     print(f"🔗 活跃对话线(ENV→DB): {PARTITION_SESSION_ID}")
                 print(f"🔒 分区缓存已启用: X={CACHE_PARTITION_X}, 摘要模型={CACHE_SUMMARY_MODEL}")
             experience_auto_task = asyncio.create_task(_experience_card_auto_loop())
+            continuity_auto_task = asyncio.create_task(_continuity_auto_loop())
             print(
                 "[experience-auto] "
                 + ("enabled" if EXPERIENCE_CARD_AUTO_GENERATE else "disabled")
@@ -679,6 +689,12 @@ async def lifespan(app: FastAPI):
         experience_auto_task.cancel()
         try:
             await experience_auto_task
+        except asyncio.CancelledError:
+            pass
+    if continuity_auto_task:
+        continuity_auto_task.cancel()
+        try:
+            await continuity_auto_task
         except asyncio.CancelledError:
             pass
     if MEMORY_ENABLED:
@@ -6877,6 +6893,116 @@ async def _experience_card_auto_tick() -> dict:
         return {"status": "failed", "reason": original_reason}
 
 
+
+def _continuity_clean_json(text: str):
+    raw=(text or "").strip()
+    if raw.startswith("```"):
+        lines=raw.splitlines()[1:]
+        if lines and lines[-1].strip()=="```": lines.pop()
+        raw="\n".join(lines)
+    return json.loads(raw)
+
+async def _continuity_auto_tick():
+    if not CONTINUITY_AUTO_ORGANIZE_ENABLED:
+        return {"status":"disabled"}
+    sid=get_active_session_id()
+    if not sid:
+        return {"status":"no_session"}
+    pool=await get_pool()
+    async with pool.acquire() as conn:
+        latest=await conn.fetchrow(
+            "SELECT id,created_at FROM conversations WHERE session_id=$1 ORDER BY id DESC LIMIT 1",sid)
+        if not latest:
+            return {"status":"no_messages"}
+        created=latest["created_at"]
+        if created.tzinfo is None:
+            created=created.replace(tzinfo=timezone.utc)
+        silence=(datetime.now(timezone.utc)-created.astimezone(timezone.utc)).total_seconds()/60
+        if silence<CONTINUITY_AUTO_SILENCE_MINUTES:
+            return {"status":"not_silent","silence_minutes":int(silence)}
+        checkpoint=await conn.fetchval("SELECT checkpoint FROM continuity_jobs WHERE job_key=$1","daily_organizer:"+sid)
+        try: checkpoint_id=int(checkpoint or 0)
+        except (TypeError,ValueError): checkpoint_id=0
+        rows=await conn.fetch(
+            """SELECT id,role,content,created_at FROM conversations
+               WHERE session_id=$1 AND id>$2 AND role IN('user','assistant')
+               ORDER BY id ASC LIMIT $3""",sid,checkpoint_id,CONTINUITY_AUTO_BATCH_LIMIT)
+    if not rows:
+        return {"status":"caught_up"}
+    messages=[dict(r) for r in rows]
+    allowed_ids={int(r["id"]) for r in messages}
+    current_topics=await list_topic_cards(None,80)
+    current_todos=await list_todos(None,120)
+    known_topic_ids={str(x["topic_id"]) for x in current_topics}
+    known_todo_ids={str(x["stable_id"]) for x in current_todos}
+    compact_topics=[{"topic_id":x["topic_id"],"title":x["title"],"current_state":x["current_state"],"status":x["status"]} for x in current_topics]
+    compact_todos=[{"stable_id":x["stable_id"],"title":x["title"],"details":x["details"],"status":x["status"],"topic_id":x["topic_id"]} for x in current_todos]
+    transcript="\n".join(
+        f"[#{m['id']} {m['role']} {m['created_at']}] {str(m['content'])[:3000]}" for m in messages)
+    prompt=f"""你是 Rora 网关的增量整理器。只处理下面这批新增聊天，不回写原聊天，不做人设分析。
+只更新持续主题信息卡和待办。聊天没有明确支持时不要更新；长期没提及不代表完成。
+每个更新必须提供 source_message_ids，且只能使用本批次真实 ID。
+已有主题：{json.dumps(compact_topics,ensure_ascii=False)}
+已有待办：{json.dumps(compact_todos,ensure_ascii=False)}
+新增聊天：
+{transcript}
+输出严格 JSON：
+{{"topics":[{{"topic_id":"已有ID或空","title":"","background":"","current_state":"","key_progress":[],"pending_questions":[],"next_steps":[],"status":"active|sleeping|completed|archived","source_message_ids":[1]}}],
+"todos":[{{"stable_id":"已有ID或空","topic_id":null,"title":"","details":"","status":"pending|completed|cancelled|changed|needs_confirmation","source_message_ids":[1]}}]}}
+没有变化就返回空数组。"""
+    if not MEMORY_API_BASE_URL or not MEMORY_API_KEY or not MEMORY_MODEL:
+        raise ValueError("memory_config_missing")
+    body={"model":MEMORY_MODEL,"messages":[{"role":"user","content":prompt}],"temperature":0.1,"top_p":0.8,"stream":False}
+    _apply_memory_thinking_option(body)
+    async with _httpx_client_for_url(MEMORY_API_BASE_URL,180.0) as client:
+        response=await client.post(MEMORY_API_BASE_URL,
+            headers={"Authorization":f"Bearer {MEMORY_API_KEY}","Content-Type":"application/json"},json=body)
+    response.raise_for_status()
+    data=response.json()
+    msg=((data.get("choices") or [{}])[0] or {}).get("message") or {}
+    parsed=_continuity_clean_json(msg.get("content") or "")
+    if not isinstance(parsed,dict):
+        raise ValueError("organizer_invalid_json")
+    applied_topics=applied_todos=0
+    for item in parsed.get("topics") or []:
+        if not isinstance(item,dict): continue
+        ids={int(x) for x in item.get("source_message_ids") or [] if isinstance(x,int) and not isinstance(x,bool)}
+        if not ids or not ids.issubset(allowed_ids): continue
+        existing=str(item.get("topic_id") or "").strip()
+        if existing and existing not in known_topic_ids: continue
+        await upsert_topic_card(item,reason="auto_incremental"); applied_topics+=1
+    for item in parsed.get("todos") or []:
+        if not isinstance(item,dict): continue
+        ids={int(x) for x in item.get("source_message_ids") or [] if isinstance(x,int) and not isinstance(x,bool)}
+        if not ids or not ids.issubset(allowed_ids): continue
+        existing=str(item.get("stable_id") or "").strip()
+        if existing and existing not in known_todo_ids: continue
+        await upsert_todo(item,reason="auto_incremental"); applied_todos+=1
+    last_id=max(allowed_ids)
+    async with pool.acquire() as conn:
+        await conn.execute("""INSERT INTO continuity_jobs(job_key,checkpoint,status,last_error,updated_at)
+          VALUES($1,$2,'ok','',NOW()) ON CONFLICT(job_key) DO UPDATE SET
+          checkpoint=$2,status='ok',last_error='',updated_at=NOW()""","daily_organizer:"+sid,str(last_id))
+    usage=data.get("usage") or {}
+    if usage:
+        try:
+            await save_token_usage(sid,MEMORY_MODEL,int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),int(usage.get("total_tokens") or 0),
+                usage_type="continuity_organizer")
+        except Exception: pass
+    return {"status":"ok","messages":len(messages),"last_id":last_id,"topics":applied_topics,"todos":applied_todos}
+
+async def _continuity_auto_loop():
+    while True:
+        try:
+            if CONTINUITY_AUTO_ORGANIZE_ENABLED:
+                await _continuity_auto_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[continuity-auto] {type(exc).__name__}",flush=True)
+        await asyncio.sleep(CONTINUITY_AUTO_POLL_MINUTES*60)
+
 async def _experience_card_auto_loop():
     while True:
         try:
@@ -8331,6 +8457,13 @@ async def api_continuity_restore(kind: str,item_id: int,version: int,request: Re
     if not item: raise HTTPException(status_code=404, detail="version_or_item_not_found")
     return {"item":item}
 
+@app.post("/api/continuity/organize-now")
+async def api_continuity_organize_now():
+    try:
+        return await _continuity_auto_tick()
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc))
+
 @app.get("/api/continuity/context-preview")
 async def api_continuity_context_preview():
     text=await build_continuity_context(
@@ -8428,6 +8561,10 @@ async def get_settings():
             "CONTINUITY_INCLUDE_TOPICS": _parse_bool(db.get("CONTINUITY_INCLUDE_TOPICS"), CONTINUITY_INCLUDE_TOPICS),
             "CONTINUITY_INCLUDE_TODOS": _parse_bool(db.get("CONTINUITY_INCLUDE_TODOS"), CONTINUITY_INCLUDE_TODOS),
             "DIARY_AUTO_SYNC_SUMMARY_ENABLED": _parse_bool(db.get("DIARY_AUTO_SYNC_SUMMARY_ENABLED"), DIARY_AUTO_SYNC_SUMMARY_ENABLED),
+            "CONTINUITY_AUTO_ORGANIZE_ENABLED": _parse_bool(db.get("CONTINUITY_AUTO_ORGANIZE_ENABLED"), CONTINUITY_AUTO_ORGANIZE_ENABLED),
+            "CONTINUITY_AUTO_POLL_MINUTES": int(db.get("CONTINUITY_AUTO_POLL_MINUTES") or CONTINUITY_AUTO_POLL_MINUTES),
+            "CONTINUITY_AUTO_SILENCE_MINUTES": int(db.get("CONTINUITY_AUTO_SILENCE_MINUTES") or CONTINUITY_AUTO_SILENCE_MINUTES),
+            "CONTINUITY_AUTO_BATCH_LIMIT": int(db.get("CONTINUITY_AUTO_BATCH_LIMIT") or CONTINUITY_AUTO_BATCH_LIMIT),
             "SHADOW_MIND_RULES_ENABLED": _parse_bool(db.get("SHADOW_MIND_RULES_ENABLED"), SHADOW_MIND_RULES_ENABLED),
             "OUTBOUND_DIAGNOSTIC_CAPTURE": _parse_bool(db.get("OUTBOUND_DIAGNOSTIC_CAPTURE"), OUTBOUND_DIAGNOSTIC_CAPTURE),
             "CACHE_SUMMARY_MODEL":     db.get("CACHE_SUMMARY_MODEL") or str(CACHE_SUMMARY_MODEL),
@@ -8550,6 +8687,10 @@ async def save_settings(request: Request):
             "CONTINUITY_INCLUDE_TOPICS": lambda v: _parse_bool(v),
             "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
             "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
+            "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
+            "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(5, min(int(v), 1440)),
+            "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+            "CONTINUITY_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 300)),
             "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
             "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
             "CACHE_SUMMARY_MODEL":   str,
