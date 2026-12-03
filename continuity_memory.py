@@ -262,6 +262,66 @@ async def upsert_todo(data,reason="manual_update"):
             _ids(data.get("diary_entry_ids")))
         return _todo(r)
 
+async def list_versions(kind: str, item_id: int, limit: int = 50):
+    mapping={
+      "diary":("diary_entry_versions","diary_entry_id"),
+      "topic":("topic_card_versions","topic_card_id"),
+      "todo":("todo_item_versions","todo_item_id"),
+    }
+    if kind not in mapping: raise ValueError("invalid_kind")
+    table,fk=mapping[kind];pool=await db.get_pool();limit=max(1,min(int(limit),200))
+    async with pool.acquire() as c:
+      rows=await c.fetch("SELECT version,snapshot,reason,created_at FROM "+table+" WHERE "+fk+"=$1 ORDER BY version DESC LIMIT $2",item_id,limit)
+      out=[]
+      for r in rows:
+        x=dict(r);x["snapshot"]=_json(x.get("snapshot"),{});x["created_at"]=x["created_at"].isoformat() if x.get("created_at") else None;out.append(x)
+      return out
+
+async def restore_version(kind: str, item_id: int, version: int):
+    mapping={
+      "diary":("diary_entry_versions","diary_entry_id","diary_entries"),
+      "topic":("topic_card_versions","topic_card_id","topic_cards"),
+      "todo":("todo_item_versions","todo_item_id","todo_items"),
+    }
+    if kind not in mapping: raise ValueError("invalid_kind")
+    versions,fk,table=mapping[kind];pool=await db.get_pool()
+    async with pool.acquire() as c:
+      async with c.transaction():
+        vr=await c.fetchrow("SELECT snapshot FROM "+versions+" WHERE "+fk+"=$1 AND version=$2",item_id,version)
+        if not vr:return None
+        snap=_json(vr["snapshot"],{})
+        if kind=="diary":
+          old=await _snapshot(c,table,item_id,versions,fk,"restore_version")
+          if not old:return None
+          r=await c.fetchrow("""UPDATE diary_entries SET date_start=$2,date_end=$3,title=$4,content=$5,
+            tags=$6::jsonb,status=$7,version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",
+            item_id,_date(snap.get("date_start")),_date(snap.get("date_end")),str(snap.get("title") or "")[:160],
+            str(snap.get("content") or ""),json.dumps(_strings(_json(snap.get("tags"),[])),ensure_ascii=False),
+            str(snap.get("status") or "active"))
+          return _diary(r)
+        if kind=="topic":
+          old=await _snapshot(c,table,item_id,versions,fk,"restore_version")
+          if not old:return None
+          r=await c.fetchrow("""UPDATE topic_cards SET title=$2,background=$3,current_state=$4,key_progress=$5::jsonb,
+            pending_questions=$6::jsonb,next_steps=$7::jsonb,source_message_ids=$8::bigint[],diary_entry_ids=$9::bigint[],
+            status=$10,version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",item_id,str(snap.get("title") or ""),
+            str(snap.get("background") or ""),str(snap.get("current_state") or ""),
+            json.dumps(_strings(_json(snap.get("key_progress"),[])),ensure_ascii=False),
+            json.dumps(_strings(_json(snap.get("pending_questions"),[])),ensure_ascii=False),
+            json.dumps(_strings(_json(snap.get("next_steps"),[])),ensure_ascii=False),_ids(snap.get("source_message_ids")),
+            _ids(snap.get("diary_entry_ids")),str(snap.get("status") or "active"))
+          return _topic(r)
+        old=await _snapshot(c,table,item_id,versions,fk,"restore_version")
+        if not old:return None
+        due=snap.get("due_at")
+        if isinstance(due,str) and due:due=datetime.fromisoformat(due.replace("Z","+00:00"))
+        r=await c.fetchrow("""UPDATE todo_items SET topic_id=$2,title=$3,details=$4,status=$5,due_at=$6,
+          source_message_ids=$7::bigint[],diary_entry_ids=$8::bigint[],version=version+1,updated_at=NOW()
+          WHERE id=$1 RETURNING *""",item_id,snap.get("topic_id"),str(snap.get("title") or ""),
+          str(snap.get("details") or ""),str(snap.get("status") or "pending"),due,_ids(snap.get("source_message_ids")),
+          _ids(snap.get("diary_entry_ids")))
+        return _todo(r)
+
 async def build_continuity_context(recent_days=2,max_chars=3500,include_topics=True,include_todos=True):
     recent_days=max(0,min(int(recent_days),30));max_chars=max(0,min(int(max_chars),20000))
     if not max_chars:return ""
