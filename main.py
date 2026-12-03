@@ -557,6 +557,10 @@ async def lifespan(app: FastAPI):
                         "MEMORY_API_THINKING": str,
                         "MEMORY_ENABLED": lambda v: _parse_bool(v),
                         "MAX_MEMORIES_INJECT": int, "MEMORY_EXTRACT_INTERVAL": int,
+                        "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
+                        "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(1, int(v)),
+                        "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(1, int(v)),
+                        "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 500)),
                         "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
                         "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
                         "MEMORY_QUERY_ALIASES_JSON": str,
@@ -568,7 +572,7 @@ async def lifespan(app: FastAPI):
                         "MCP_READONLY_ENABLED": lambda v: _parse_bool(v),
                         "EXPERIENCE_RECALL_ENABLED": lambda v: _parse_bool(v),
                         "EXPERIENCE_RECALL_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
-                        "EXPERIENCE_RECALL_MAX_CARDS": lambda v: max(1, min(int(v), 2)),
+                        "EXPERIENCE_RECALL_MAX_CARDS": lambda v: 1,
                         "CACHE_PARTITION_ENABLED": lambda v: _parse_bool(v),
                         "CACHE_PARTITION_X": int, "CACHE_PARTITION_TRIGGER": str,
                         "CACHE_PARTITION_WINDOW": int, "CACHE_SUMMARY_MODEL": str,
@@ -637,14 +641,12 @@ async def lifespan(app: FastAPI):
                     await set_gateway_config("partition_session_id", PARTITION_SESSION_ID)
                     print(f"🔗 活跃对话线(ENV→DB): {PARTITION_SESSION_ID}")
                 print(f"🔒 分区缓存已启用: X={CACHE_PARTITION_X}, 摘要模型={CACHE_SUMMARY_MODEL}")
-            if EXPERIENCE_CARD_AUTO_GENERATE:
-                experience_auto_task = asyncio.create_task(_experience_card_auto_loop())
-                print(
-                    "[experience-auto] enabled "
-                    f"silence_minutes={EXPERIENCE_CARD_AUTO_SILENCE_MINUTES}"
-                )
-            else:
-                print("[experience-auto] disabled")
+            experience_auto_task = asyncio.create_task(_experience_card_auto_loop())
+            print(
+                "[experience-auto] "
+                + ("enabled" if EXPERIENCE_CARD_AUTO_GENERATE else "disabled")
+                + f" silence_minutes={EXPERIENCE_CARD_AUTO_SILENCE_MINUTES}"
+            )
         except Exception as e:
             print(f"⚠️  数据库初始化失败: {e}")
             print("⚠️  记忆系统将不可用，但网关仍可正常转发")
@@ -6766,7 +6768,8 @@ async def _experience_card_auto_tick() -> dict:
 async def _experience_card_auto_loop():
     while True:
         try:
-            await _experience_card_auto_tick()
+            if EXPERIENCE_CARD_AUTO_GENERATE:
+                await _experience_card_auto_tick()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -8153,6 +8156,10 @@ async def get_settings():
             "MAX_MEMORIES_INJECT":     int(db.get("MAX_MEMORIES_INJECT") or MAX_MEMORIES_INJECT),
             "MIN_SCORE_THRESHOLD":     float(db.get("MIN_SCORE_THRESHOLD") or _db_module.MIN_SCORE_THRESHOLD),
             "MEMORY_EXTRACT_INTERVAL": int(db.get("MEMORY_EXTRACT_INTERVAL") or MEMORY_EXTRACT_INTERVAL),
+            "EXPERIENCE_CARD_AUTO_GENERATE": _parse_bool(db.get("EXPERIENCE_CARD_AUTO_GENERATE"), EXPERIENCE_CARD_AUTO_GENERATE),
+            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": int(db.get("EXPERIENCE_CARD_AUTO_SILENCE_MINUTES") or EXPERIENCE_CARD_AUTO_SILENCE_MINUTES),
+            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": int(db.get("EXPERIENCE_CARD_AUTO_POLL_MINUTES") or EXPERIENCE_CARD_AUTO_POLL_MINUTES),
+            "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": int(db.get("EXPERIENCE_CARD_AUTO_BATCH_LIMIT") or EXPERIENCE_CARD_AUTO_BATCH_LIMIT),
             "MEMORY_DEDUP_ENABLED": _parse_bool(db.get("MEMORY_DEDUP_ENABLED"), MEMORY_DEDUP_ENABLED),
             "MEMORY_RERANK_ENABLED": _parse_bool(db.get("MEMORY_RERANK_ENABLED"), MEMORY_RERANK_ENABLED),
             "MEMORY_QUERY_ALIASES_JSON": db.get("MEMORY_QUERY_ALIASES_JSON") or MEMORY_QUERY_ALIASES_JSON,
@@ -8176,8 +8183,17 @@ async def get_settings():
             "CLIENT_WORLDBOOK_PASSTHROUGH": _parse_bool(db.get("CLIENT_WORLDBOOK_PASSTHROUGH"), CLIENT_WORLDBOOK_PASSTHROUGH),
             "CLIENT_ARU_COMPONENTS_PASSTHROUGH": _parse_bool(db.get("CLIENT_ARU_COMPONENTS_PASSTHROUGH"), CLIENT_ARU_COMPONENTS_PASSTHROUGH),
             "CLIENT_SYSTEM_CAPTURE": _parse_bool(db.get("CLIENT_SYSTEM_CAPTURE"), CLIENT_SYSTEM_CAPTURE),
+            "CHAT_API_ENABLED": _parse_bool(db.get("CHAT_API_ENABLED"), CHAT_API_ENABLED),
+            "PUSH_TRIGGER_ENABLED": _parse_bool(db.get("PUSH_TRIGGER_ENABLED"), PUSH_TRIGGER_ENABLED),
+            "HEALTH_PUSH_ENABLED": _parse_bool(db.get("HEALTH_PUSH_ENABLED"), HEALTH_PUSH_ENABLED),
+            "STATUS_PUSH_ENABLED": _parse_bool(db.get("STATUS_PUSH_ENABLED"), STATUS_PUSH_ENABLED),
             "IO_CONTEXT_INGEST_ENABLED": _parse_bool(db.get("IO_CONTEXT_INGEST_ENABLED"), IO_CONTEXT_INGEST_ENABLED),
             "IO_CONTEXT_INGEST_INTERVAL_SECONDS": int(db.get("IO_CONTEXT_INGEST_INTERVAL_SECONDS") or IO_CONTEXT_INGEST_INTERVAL_SECONDS),
+            "IO_CONTEXT_CHAT_ENABLED": _parse_bool(db.get("IO_CONTEXT_CHAT_ENABLED"), IO_CONTEXT_CHAT_ENABLED),
+            "IO_CONTEXT_CHAT_EVERY_ROUNDS": int(db.get("IO_CONTEXT_CHAT_EVERY_ROUNDS") or IO_CONTEXT_CHAT_EVERY_ROUNDS),
+            "IO_CONTEXT_CHAT_MAX_CHARS": int(db.get("IO_CONTEXT_CHAT_MAX_CHARS") or IO_CONTEXT_CHAT_MAX_CHARS),
+            "SHADOW_MIND_RULES_ENABLED": _parse_bool(db.get("SHADOW_MIND_RULES_ENABLED"), SHADOW_MIND_RULES_ENABLED),
+            "OUTBOUND_DIAGNOSTIC_CAPTURE": _parse_bool(db.get("OUTBOUND_DIAGNOSTIC_CAPTURE"), OUTBOUND_DIAGNOSTIC_CAPTURE),
             "CACHE_SUMMARY_MODEL":     db.get("CACHE_SUMMARY_MODEL") or str(CACHE_SUMMARY_MODEL),
             "SUMMARY_API_BASE_URL":    db.get("SUMMARY_API_BASE_URL") or str(SUMMARY_API_BASE_URL),
             "SUMMARY_API_KEY":         _mask_key(summary_key_raw),
@@ -8258,6 +8274,10 @@ async def save_settings(request: Request):
             "MEMORY_ENABLED":        lambda v: _parse_bool(v),
             "MAX_MEMORIES_INJECT":   int,
             "MEMORY_EXTRACT_INTERVAL": int,
+            "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
+            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(1, int(v)),
+            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(1, int(v)),
+            "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 500)),
             "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
             "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
             "MEMORY_QUERY_ALIASES_JSON": str,
@@ -8279,8 +8299,17 @@ async def save_settings(request: Request):
             "CLIENT_WORLDBOOK_PASSTHROUGH": lambda v: _parse_bool(v),
             "CLIENT_ARU_COMPONENTS_PASSTHROUGH": lambda v: _parse_bool(v),
             "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
+            "CHAT_API_ENABLED": lambda v: _parse_bool(v),
+            "PUSH_TRIGGER_ENABLED": lambda v: _parse_bool(v),
+            "HEALTH_PUSH_ENABLED": lambda v: _parse_bool(v),
+            "STATUS_PUSH_ENABLED": lambda v: _parse_bool(v),
             "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
             "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: max(0, int(v)),
+            "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
+            "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
+            "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
+            "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
+            "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
             "CACHE_SUMMARY_MODEL":   str,
             "SUMMARY_API_BASE_URL":  str,
             "SUMMARY_API_KEY":       str,
