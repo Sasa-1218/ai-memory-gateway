@@ -23,6 +23,7 @@ import hashlib
 import base64
 import logging
 import time
+import contextvars
 import httpx
 from datetime import datetime, timedelta, timezone, date as date_cls
 from contextlib import asynccontextmanager
@@ -195,6 +196,7 @@ _last_client_system_capture = {
 }
 OUTBOUND_DIAGNOSTIC_CAPTURE = os.getenv("OUTBOUND_DIAGNOSTIC_CAPTURE", "true").lower() == "true"
 _outbound_diagnostic_history = []
+_memory_recall_diag_var = contextvars.ContextVar("memory_recall_diag", default={})
 PARTITION_SESSION_ID = os.getenv("PARTITION_SESSION_ID", "")
 
 def get_active_session_id() -> str:
@@ -928,11 +930,25 @@ async def build_system_prompt_with_memories(user_message: str, max_chars: int | 
         memories = await search_memories(
             _memory_query_with_aliases(user_message), limit=MAX_MEMORIES_INJECT,
         ) if MAX_MEMORIES_INJECT > 0 else []
+        raw_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+        dedup_ids = list(raw_ids)
         if memories:
             memories = await _deduplicate_verified_memory_candidates(memories)
+            dedup_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
             memories = await _rerank_memory_candidates(user_message, memories)
             if pinned_ids:
                 memories = [mem for mem in memories if mem.get("id") not in pinned_ids]
+        selected_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+        _memory_recall_diag_var.set({
+            "raw_candidate_ids": raw_ids,
+            "after_dedup_ids": dedup_ids,
+            "selected_ids": selected_ids,
+            "pinned_ids": list(pinned_ids),
+            "dedup_enabled": MEMORY_DEDUP_ENABLED,
+            "rerank_enabled": MEMORY_RERANK_ENABLED,
+            "alias_enabled": bool(MEMORY_QUERY_ALIASES_JSON),
+            "max_chars": max_chars,
+        })
         if not memories:
             return pinned
 
@@ -1086,6 +1102,7 @@ def _capture_outbound_diagnostic(request: Request, body: dict, cache_diag: dict,
         "incoming_system_segments": client_system_segments or {},
         "generation_params": params,
         "cache": dict(cache_diag or {}),
+        "memory_recall": dict(_memory_recall_diag_var.get() or {}),
         "messages": rows,
         "message_count": len(rows),
         "current_user_index": max(
@@ -2429,11 +2446,25 @@ async def build_memory_text(user_message: str, max_chars: int | None = None) -> 
         memories = await search_memories(
             _memory_query_with_aliases(user_message), limit=MAX_MEMORIES_INJECT,
         ) if MAX_MEMORIES_INJECT > 0 else []
+        raw_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+        dedup_ids = list(raw_ids)
         if memories:
             memories = await _deduplicate_verified_memory_candidates(memories)
+            dedup_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
             memories = await _rerank_memory_candidates(user_message, memories)
             if pinned_ids:
                 memories = [mem for mem in memories if mem.get("id") not in pinned_ids]
+        selected_ids = [m.get("id") for m in memories if type(m.get("id")) is int]
+        _memory_recall_diag_var.set({
+            "raw_candidate_ids": raw_ids,
+            "after_dedup_ids": dedup_ids,
+            "selected_ids": selected_ids,
+            "pinned_ids": list(pinned_ids),
+            "dedup_enabled": MEMORY_DEDUP_ENABLED,
+            "rerank_enabled": MEMORY_RERANK_ENABLED,
+            "alias_enabled": bool(MEMORY_QUERY_ALIASES_JSON),
+            "max_chars": max_chars,
+        })
         if not memories:
             return pinned
         
