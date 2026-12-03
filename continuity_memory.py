@@ -10,8 +10,9 @@ from typing import Any
 import database as db
 
 DATE_HEADING_RE = re.compile(
-    r"(?m)^#{1,6}\s*(?P<start>20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?)"
-    r"(?:\s*(?:至|到|[-~～—])\s*(?P<end>(?:20\d{2}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?))?[^\n]*$"
+    r"(?m)^(?:#{1,6}\s*|【\s*)(?P<start>20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?)"
+    r"(?:\s*(?:至|到|[-~～—])\s*(?P<end>(?:20\d{2}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?))?"
+    r"\s*(?:】)?\s*(?P<title>[^\n]*)$"
 )
 
 def _json(v, fallback):
@@ -54,8 +55,11 @@ def parse_explicit_dated_summary_sections(parts):
             body=raw[m.end():(ms[i+1].start() if i+1<len(ms) else len(raw))].strip()
             if not body: continue
             heading=m.group(0).strip()
+            title=str(m.groupdict().get("title") or "").strip().lstrip("｜|·・:：-— ")
+            if not title:
+                title=("当日摘要" if start==end else "跨日摘要")
             out.append({"part_index":part_i,"heading":heading,"date_start":start.isoformat(),
-                        "date_end":end.isoformat(),"title":re.sub(r"^#{1,6}\s*","",heading).strip()[:160],
+                        "date_end":end.isoformat(),"title":title[:160],
                         "content":body,"source_message_ids":[]})
     return out
 

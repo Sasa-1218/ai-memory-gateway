@@ -126,19 +126,19 @@ STATUS_PUSH_ENABLED = os.getenv("STATUS_PUSH_ENABLED", "false").lower() == "true
 IO_INGEST_SECRET = os.getenv("IO_INGEST_SECRET", "")
 IO_CONTEXT_INGEST_ENABLED = os.getenv("IO_CONTEXT_INGEST_ENABLED", "true").lower() == "true"
 # 0 = 不限频；>0 = 两批 IO 感知写入之间至少间隔 N 秒
-IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INTERVAL_SECONDS", "0")))
+IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INTERVAL_SECONDS", "0")))  # Dashboard-persisted value is normalized to daily
 # IO 入库与“进入聊天”完全分开；聊天注入默认关闭。
 IO_CONTEXT_CHAT_ENABLED = os.getenv("IO_CONTEXT_CHAT_ENABLED", "false").lower() == "true"
 IO_CONTEXT_CHAT_EVERY_ROUNDS = max(1, int(os.getenv("IO_CONTEXT_CHAT_EVERY_ROUNDS", "4")))
 IO_CONTEXT_CHAT_MAX_CHARS = max(200, min(int(os.getenv("IO_CONTEXT_CHAT_MAX_CHARS", "1200")), 4000))
-CONTINUITY_CONTEXT_ENABLED = os.getenv("CONTINUITY_CONTEXT_ENABLED", "false").lower() == "true"
+CONTINUITY_CONTEXT_ENABLED = os.getenv("CONTINUITY_CONTEXT_ENABLED", "true").lower() == "true"
 CONTINUITY_RECENT_DAYS = max(0, min(int(os.getenv("CONTINUITY_RECENT_DAYS", "2")), 30))
 CONTINUITY_MAX_CHARS = max(0, min(int(os.getenv("CONTINUITY_MAX_CHARS", "3500")), 20000))
 CONTINUITY_INCLUDE_TOPICS = os.getenv("CONTINUITY_INCLUDE_TOPICS", "true").lower() == "true"
 CONTINUITY_INCLUDE_TODOS = os.getenv("CONTINUITY_INCLUDE_TODOS", "true").lower() == "true"
-DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "false").lower() == "true"
-CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "false").lower() == "true"
-CONTINUITY_AUTO_POLL_MINUTES = max(5, min(int(os.getenv("CONTINUITY_AUTO_POLL_MINUTES", "60")), 1440))
+DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "true").lower() == "true"
+CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "true").lower() == "true"
+CONTINUITY_AUTO_POLL_MINUTES = 1440  # fixed: one continuity organizer check per 24h
 CONTINUITY_AUTO_SILENCE_MINUTES = max(10, min(int(os.getenv("CONTINUITY_AUTO_SILENCE_MINUTES", "180")), 1440))
 CONTINUITY_AUTO_BATCH_LIMIT = max(8, min(int(os.getenv("CONTINUITY_AUTO_BATCH_LIMIT", "80")), 300))
 
@@ -569,6 +569,26 @@ async def lifespan(app: FastAPI):
             # 从数据库恢复面板配置（重启后保持Dashboard修改过的值）
             try:
                 db_cfg = await get_all_gateway_config()
+                # Continuity v2: the intended product mode is automatic.
+                # Apply once for existing deployments, then respect any later manual changes.
+                _continuity_migration_key = "CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED"
+                if str(db_cfg.get(_continuity_migration_key) or "").lower() != "true":
+                    _continuity_defaults = {
+                        "CONTINUITY_CONTEXT_ENABLED": "true",
+                        "DIARY_AUTO_SYNC_SUMMARY_ENABLED": "true",
+                        "CONTINUITY_AUTO_ORGANIZE_ENABLED": "true",
+                        "CONTINUITY_INCLUDE_TOPICS": "true",
+                        "CONTINUITY_INCLUDE_TODOS": "true",
+                        "CONTINUITY_AUTO_POLL_MINUTES": "1440",
+                    }
+                    if not db_cfg.get("CONTINUITY_RECENT_DAYS"):
+                        _continuity_defaults["CONTINUITY_RECENT_DAYS"] = "2"
+                    for _key, _value in _continuity_defaults.items():
+                        await set_gateway_config(_key, _value)
+                        db_cfg[_key] = _value
+                    await set_gateway_config(_continuity_migration_key, "true")
+                    db_cfg[_continuity_migration_key] = "true"
+                    print("[continuity] applied automatic summary/topic/todo defaults once", flush=True)
                 if db_cfg:
                     _RESTORE_MAIN = {
                         "API_BASE_URL": str, "API_KEY": str, "DEFAULT_MODEL": str,
@@ -607,7 +627,7 @@ async def lifespan(app: FastAPI):
                         "HEALTH_PUSH_ENABLED": lambda v: _parse_bool(v),
                         "STATUS_PUSH_ENABLED": lambda v: _parse_bool(v),
                         "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
-                        "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: max(0, int(v)),
+                        "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: 86400,
                         "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
                         "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
                         "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
@@ -618,7 +638,7 @@ async def lifespan(app: FastAPI):
                         "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
                         "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
                         "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
-                        "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(5, min(int(v), 1440)),
+                        "CONTINUITY_AUTO_POLL_MINUTES": lambda v: 1440,
                         "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
                         "CONTINUITY_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 300)),
                         "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
@@ -8652,7 +8672,7 @@ async def get_settings():
             "HEALTH_PUSH_ENABLED": _parse_bool(db.get("HEALTH_PUSH_ENABLED"), HEALTH_PUSH_ENABLED),
             "STATUS_PUSH_ENABLED": _parse_bool(db.get("STATUS_PUSH_ENABLED"), STATUS_PUSH_ENABLED),
             "IO_CONTEXT_INGEST_ENABLED": _parse_bool(db.get("IO_CONTEXT_INGEST_ENABLED"), IO_CONTEXT_INGEST_ENABLED),
-            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": int(db.get("IO_CONTEXT_INGEST_INTERVAL_SECONDS") or IO_CONTEXT_INGEST_INTERVAL_SECONDS),
+            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": 86400,
             "IO_CONTEXT_CHAT_ENABLED": _parse_bool(db.get("IO_CONTEXT_CHAT_ENABLED"), IO_CONTEXT_CHAT_ENABLED),
             "IO_CONTEXT_CHAT_EVERY_ROUNDS": int(db.get("IO_CONTEXT_CHAT_EVERY_ROUNDS") or IO_CONTEXT_CHAT_EVERY_ROUNDS),
             "IO_CONTEXT_CHAT_MAX_CHARS": int(db.get("IO_CONTEXT_CHAT_MAX_CHARS") or IO_CONTEXT_CHAT_MAX_CHARS),
@@ -8663,7 +8683,7 @@ async def get_settings():
             "CONTINUITY_INCLUDE_TODOS": _parse_bool(db.get("CONTINUITY_INCLUDE_TODOS"), CONTINUITY_INCLUDE_TODOS),
             "DIARY_AUTO_SYNC_SUMMARY_ENABLED": _parse_bool(db.get("DIARY_AUTO_SYNC_SUMMARY_ENABLED"), DIARY_AUTO_SYNC_SUMMARY_ENABLED),
             "CONTINUITY_AUTO_ORGANIZE_ENABLED": _parse_bool(db.get("CONTINUITY_AUTO_ORGANIZE_ENABLED"), CONTINUITY_AUTO_ORGANIZE_ENABLED),
-            "CONTINUITY_AUTO_POLL_MINUTES": int(db.get("CONTINUITY_AUTO_POLL_MINUTES") or CONTINUITY_AUTO_POLL_MINUTES),
+            "CONTINUITY_AUTO_POLL_MINUTES": 1440,
             "CONTINUITY_AUTO_SILENCE_MINUTES": int(db.get("CONTINUITY_AUTO_SILENCE_MINUTES") or CONTINUITY_AUTO_SILENCE_MINUTES),
             "CONTINUITY_AUTO_BATCH_LIMIT": int(db.get("CONTINUITY_AUTO_BATCH_LIMIT") or CONTINUITY_AUTO_BATCH_LIMIT),
             "SHADOW_MIND_RULES_ENABLED": _parse_bool(db.get("SHADOW_MIND_RULES_ENABLED"), SHADOW_MIND_RULES_ENABLED),
@@ -8778,7 +8798,7 @@ async def save_settings(request: Request):
             "HEALTH_PUSH_ENABLED": lambda v: _parse_bool(v),
             "STATUS_PUSH_ENABLED": lambda v: _parse_bool(v),
             "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
-            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: max(0, int(v)),
+            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: 86400,
             "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
             "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
             "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
@@ -8789,7 +8809,7 @@ async def save_settings(request: Request):
             "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
             "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
             "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
-            "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(5, min(int(v), 1440)),
+            "CONTINUITY_AUTO_POLL_MINUTES": lambda v: 1440,
             "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
             "CONTINUITY_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 300)),
             "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
