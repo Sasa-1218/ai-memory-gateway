@@ -172,6 +172,9 @@ function switchSection(name) {
     if (name === 'experience-cards') {
         loadExperienceCards();
     }
+    if (name === 'continuity') {
+        loadContinuity();
+    }
     if (name === 'memory-extraction') {
         loadMemoryExtractionTrail();
     }
@@ -3836,6 +3839,118 @@ function updateBackfillProgress(done, total) {
 
 
 // ============================================
+// 日历日记 / 信息卡 / 待办
+// ============================================
+function continuityEscape(value) { return escapeHtml(String(value ?? '')); }
+
+async function continuityJson(url, options={}) {
+    const response = await fetch(url, {cache:'no-store', ...options});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || data.error || ('HTTP ' + response.status));
+    return data;
+}
+
+async function loadContinuity() {
+    try {
+        const [diary,topics,todos] = await Promise.all([
+            continuityJson('/api/continuity/diary?limit=200'),
+            continuityJson('/api/continuity/topics?limit=200'),
+            continuityJson('/api/continuity/todos?limit=300'),
+        ]);
+        const d=document.getElementById('diaryList');
+        if(d) d.innerHTML=(diary.items||[]).map(x =>
+            '<div class="memory-card"><div><strong>'+continuityEscape(x.date_start+(x.date_end!==x.date_start?' 至 '+x.date_end:''))+
+            (x.title?' · '+x.title:'')+'</strong> <span class="badge">v'+x.version+'</span></div>'+
+            '<div style="white-space:pre-wrap;margin-top:6px;">'+continuityEscape(x.content)+'</div>'+
+            '<div class="memory-actions"><button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'diary\','+x.id+')">版本</button></div></div>'
+        ).join('') || '<p class="empty-state">还没有日历日记。</p>';
+        const t=document.getElementById('topicList');
+        if(t) t.innerHTML=(topics.items||[]).map(x =>
+            '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.status)+'</span> <span class="badge">v'+x.version+'</span></div>'+
+            '<div style="margin-top:6px;">'+continuityEscape(x.current_state||x.background||'')+'</div>'+
+            ((x.next_steps||[]).length?'<div style="margin-top:6px;color:var(--text-muted);">下一步：'+continuityEscape((x.next_steps||[]).join('、'))+'</div>':'')+
+            '<div class="memory-actions"><button class="btn btn-sm btn-secondary" onclick="setTopicStatus(\''+continuityEscape(x.topic_id)+'\',\''+continuityEscape(x.title)+'\',\'completed\')">完成</button>'+
+            '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'topic\','+x.id+')">版本</button></div></div>'
+        ).join('') || '<p class="empty-state">还没有持续主题。</p>';
+        const td=document.getElementById('todoList');
+        if(td) td.innerHTML=(todos.items||[]).map(x =>
+            '<div class="memory-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(x.status)+'</span> <span class="badge">v'+x.version+'</span></div>'+
+            (x.details?'<div style="margin-top:6px;">'+continuityEscape(x.details)+'</div>':'')+
+            '<div class="memory-actions">'+(x.status!=='completed'?'<button class="btn btn-sm btn-secondary" onclick="setTodoStatus(\''+continuityEscape(x.stable_id)+'\',\''+continuityEscape(x.title)+'\',\''+continuityEscape(x.details)+'\',\'completed\')">完成</button>':'')+
+            '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'todo\','+x.id+')">版本</button></div></div>'
+        ).join('') || '<p class="empty-state">还没有待办。</p>';
+    } catch(e) {
+        const el=document.getElementById('continuityPreview'); if(el) el.textContent='读取失败：'+e.message;
+    }
+}
+
+async function createDiaryEntry() {
+    const date=document.getElementById('diaryDate')?.value;
+    const title=document.getElementById('diaryTitle')?.value.trim()||'';
+    const content=document.getElementById('diaryContent')?.value.trim()||'';
+    if(!date||!content){ alert('日期和正文不能为空。'); return; }
+    await continuityJson('/api/continuity/diary',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date_start:date,date_end:date,title,content})});
+    document.getElementById('diaryContent').value=''; document.getElementById('diaryTitle').value='';
+    loadContinuity();
+}
+
+async function createTopicCard() {
+    const title=document.getElementById('topicTitle')?.value.trim()||'';
+    const state=document.getElementById('topicState')?.value.trim()||'';
+    const next=(document.getElementById('topicNext')?.value||'').split('｜').map(x=>x.trim()).filter(Boolean);
+    if(!title){ alert('主题标题不能为空。'); return; }
+    await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,current_state:state,next_steps:next,status:'active'})});
+    document.getElementById('topicTitle').value=''; document.getElementById('topicState').value=''; document.getElementById('topicNext').value='';
+    loadContinuity();
+}
+
+async function setTopicStatus(topicId,title,status) {
+    await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic_id:topicId,title,status})});
+    loadContinuity();
+}
+
+async function createTodoItem() {
+    const title=document.getElementById('todoTitle')?.value.trim()||'';
+    const details=document.getElementById('todoDetails')?.value.trim()||'';
+    const status=document.getElementById('todoStatus')?.value||'pending';
+    if(!title){ alert('待办标题不能为空。'); return; }
+    await continuityJson('/api/continuity/todos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,details,status})});
+    document.getElementById('todoTitle').value=''; document.getElementById('todoDetails').value='';
+    loadContinuity();
+}
+
+async function setTodoStatus(stableId,title,details,status) {
+    await continuityJson('/api/continuity/todos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({stable_id:stableId,title,details,status})});
+    loadContinuity();
+}
+
+async function showContinuityVersions(kind,id) {
+    try {
+        const data=await continuityJson('/api/continuity/'+kind+'/'+id+'/versions');
+        const el=document.getElementById('continuityPreview');
+        el.textContent=(data.items||[]).map(v=>'v'+v.version+' · '+(v.created_at||'')+' · '+(v.reason||'')+'\n'+JSON.stringify(v.snapshot,null,2)).join('\n\n') || '还没有历史版本。';
+    } catch(e){ document.getElementById('continuityPreview').textContent='读取版本失败：'+e.message; }
+}
+
+async function previewContinuityContext() {
+    const data=await continuityJson('/api/continuity/context-preview');
+    document.getElementById('continuityPreview').textContent='当前注入开关：'+(data.enabled?'开启':'关闭')+'\n字符：'+data.chars+'\n\n'+(data.text||'[空]');
+}
+
+async function previewSummaryDiaryImport() {
+    const data=await continuityJson('/api/continuity/summary-import/preview',{method:'POST'});
+    document.getElementById('continuityPreview').textContent='可识别 '+data.count+' 个明确日期段。预览不写数据库。\n\n'+
+        (data.sections||[]).map(x=>x.date_start+(x.date_end!==x.date_start?' 至 '+x.date_end:'')+' · '+x.title+'\n'+x.content).join('\n\n');
+}
+
+async function executeSummaryDiaryImport() {
+    if(!confirm('只导入当前摘要中带明确日期标题的段落；不会修改摘要，也不会猜来源消息 ID。继续？')) return;
+    const data=await continuityJson('/api/continuity/summary-import/execute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:'确认导入日历'})});
+    document.getElementById('continuityPreview').textContent='导入完成：识别 '+data.sections+'，新增 '+data.inserted+'，已存在跳过 '+data.skipped+'。';
+    loadContinuity();
+}
+
+// ============================================
 // 设置面板
 // ============================================
 
@@ -3847,9 +3962,9 @@ const _SETTINGS_FIELDS = {
     str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING', 'MEMORY_RERANK_MODEL', 'MEMORY_QUERY_ALIASES_JSON',
           'CACHE_SUMMARY_MODEL', 'SUMMARY_API_BASE_URL', 'SUMMARY_API_KEY', 'CACHE_PARTITION_TRIGGER', 'EMBEDDING_API_KEY', 'EMBEDDING_BASE_URL', 'EMBEDDING_MODEL', 'REASONING_EFFORT',
          'role_display_user', 'role_display_assistant'],
-    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_CARD_AUTO_SILENCE_MINUTES', 'EXPERIENCE_CARD_AUTO_POLL_MINUTES', 'EXPERIENCE_CARD_AUTO_BATCH_LIMIT', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS', 'IO_CONTEXT_CHAT_EVERY_ROUNDS', 'IO_CONTEXT_CHAT_MAX_CHARS'],
+    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_CARD_AUTO_SILENCE_MINUTES', 'EXPERIENCE_CARD_AUTO_POLL_MINUTES', 'EXPERIENCE_CARD_AUTO_BATCH_LIMIT', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS', 'IO_CONTEXT_CHAT_EVERY_ROUNDS', 'IO_CONTEXT_CHAT_MAX_CHARS', 'CONTINUITY_RECENT_DAYS', 'CONTINUITY_MAX_CHARS'],
     float: ['MIN_SCORE_THRESHOLD'],
-    bool: ['MEMORY_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'PUSH_TRIGGER_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
+    bool: ['MEMORY_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'PUSH_TRIGGER_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'CONTINUITY_CONTEXT_ENABLED', 'CONTINUITY_INCLUDE_TOPICS', 'CONTINUITY_INCLUDE_TODOS', 'DIARY_AUTO_SYNC_SUMMARY_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
     text: ['systemPrompt'],
@@ -4007,6 +4122,7 @@ async function loadOutboundDiagnostic() {
                     ' / summary=' + (cache.summary_chars ?? '?') +
                     ' / A=' + (cache.a_messages ?? '?') +
                     ' / B=' + (cache.b_messages ?? '?') +
+                    ' / continuity=' + (cache.continuity_chars ?? 0) +
                     ' / memory=' + (cache.memory_chars ?? 0) +
                     ' / experience=' + (cache.experience_chars ?? 0) +
                     ' / IO=' + (cache.io_chars ?? 0),
