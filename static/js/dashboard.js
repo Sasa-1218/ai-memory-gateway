@@ -3847,9 +3847,9 @@ const _SETTINGS_FIELDS = {
     str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING', 'MEMORY_RERANK_MODEL', 'MEMORY_QUERY_ALIASES_JSON',
           'CACHE_SUMMARY_MODEL', 'SUMMARY_API_BASE_URL', 'SUMMARY_API_KEY', 'CACHE_PARTITION_TRIGGER', 'EMBEDDING_API_KEY', 'EMBEDDING_BASE_URL', 'EMBEDDING_MODEL', 'REASONING_EFFORT',
          'role_display_user', 'role_display_assistant'],
-    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS'],
+    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_CARD_AUTO_SILENCE_MINUTES', 'EXPERIENCE_CARD_AUTO_POLL_MINUTES', 'EXPERIENCE_CARD_AUTO_BATCH_LIMIT', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS', 'IO_CONTEXT_CHAT_EVERY_ROUNDS', 'IO_CONTEXT_CHAT_MAX_CHARS'],
     float: ['MIN_SCORE_THRESHOLD'],
-    bool: ['MEMORY_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'IO_CONTEXT_INGEST_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
+    bool: ['MEMORY_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'PUSH_TRIGGER_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
     text: ['systemPrompt'],
@@ -3982,6 +3982,51 @@ async function loadClientSystemDiagnostic() {
         el.textContent = '读取失败：' + e.message;
     }
 }
+
+async function loadOutboundDiagnostic() {
+    const el = document.getElementById('outbound-diagnostic');
+    if (!el) return;
+    el.textContent = '读取中…';
+    try {
+        const resp = await fetch('/api/outbound-diagnostic', {cache:'no-store'});
+        const data = await resp.json();
+        if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!items.length) {
+            el.textContent = '还没有最终上游结构记录。发送一条聊天消息后再查看。';
+            return;
+        }
+        el.textContent = items.map((item, idx) => {
+            const cache = item.cache || {};
+            const params = item.generation_params || {};
+            const lines = [
+                '—— #' + (idx + 1) + ' ' + (item.captured_at || '') + ' ——',
+                'UA: ' + (item.user_agent || '[空]'),
+                '参数: ' + JSON.stringify(params),
+                '结构: mode=' + (cache.mode ?? '?') +
+                    ' / summary=' + (cache.summary_chars ?? '?') +
+                    ' / A=' + (cache.a_messages ?? '?') +
+                    ' / B=' + (cache.b_messages ?? '?') +
+                    ' / memory=' + (cache.memory_chars ?? 0) +
+                    ' / experience=' + (cache.experience_chars ?? 0) +
+                    ' / IO=' + (cache.io_chars ?? 0),
+                '当前用户消息 index=' + (item.current_user_index ?? '无') +
+                    ' / 总 messages=' + (item.message_count ?? 0),
+            ];
+            for (const m of (item.messages || [])) {
+                lines.push(
+                    '[' + m.index + '] ' + m.role + ' · ' + m.chars + '字' +
+                    (m.has_tool_calls ? ' · tool_calls' : '') +
+                    '\n' + (m.head || '')
+                );
+            }
+            return lines.join('\n');
+        }).join('\n\n');
+    } catch (e) {
+        el.textContent = '读取失败：' + e.message;
+    }
+}
+
 
 async function saveSettings() {
     const btn = document.getElementById('save-settings-btn');
