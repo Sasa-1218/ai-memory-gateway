@@ -131,13 +131,13 @@ IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INT
 IO_CONTEXT_CHAT_ENABLED = os.getenv("IO_CONTEXT_CHAT_ENABLED", "false").lower() == "true"
 IO_CONTEXT_CHAT_EVERY_ROUNDS = max(1, int(os.getenv("IO_CONTEXT_CHAT_EVERY_ROUNDS", "4")))
 IO_CONTEXT_CHAT_MAX_CHARS = max(200, min(int(os.getenv("IO_CONTEXT_CHAT_MAX_CHARS", "1200")), 4000))
-CONTINUITY_CONTEXT_ENABLED = os.getenv("CONTINUITY_CONTEXT_ENABLED", "false").lower() == "true"
+CONTINUITY_CONTEXT_ENABLED = os.getenv("CONTINUITY_CONTEXT_ENABLED", "true").lower() == "true"
 CONTINUITY_RECENT_DAYS = max(0, min(int(os.getenv("CONTINUITY_RECENT_DAYS", "2")), 30))
 CONTINUITY_MAX_CHARS = max(0, min(int(os.getenv("CONTINUITY_MAX_CHARS", "3500")), 20000))
 CONTINUITY_INCLUDE_TOPICS = os.getenv("CONTINUITY_INCLUDE_TOPICS", "true").lower() == "true"
 CONTINUITY_INCLUDE_TODOS = os.getenv("CONTINUITY_INCLUDE_TODOS", "true").lower() == "true"
-DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "false").lower() == "true"
-CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "false").lower() == "true"
+DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "true").lower() == "true"
+CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "true").lower() == "true"
 CONTINUITY_AUTO_POLL_MINUTES = 1440  # fixed: one continuity organizer check per 24h
 CONTINUITY_AUTO_SILENCE_MINUTES = max(10, min(int(os.getenv("CONTINUITY_AUTO_SILENCE_MINUTES", "180")), 1440))
 CONTINUITY_AUTO_BATCH_LIMIT = max(8, min(int(os.getenv("CONTINUITY_AUTO_BATCH_LIMIT", "80")), 300))
@@ -569,6 +569,26 @@ async def lifespan(app: FastAPI):
             # 从数据库恢复面板配置（重启后保持Dashboard修改过的值）
             try:
                 db_cfg = await get_all_gateway_config()
+                # Continuity v2: the intended product mode is automatic.
+                # Apply once for existing deployments, then respect any later manual changes.
+                _continuity_migration_key = "CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED"
+                if str(db_cfg.get(_continuity_migration_key) or "").lower() != "true":
+                    _continuity_defaults = {
+                        "CONTINUITY_CONTEXT_ENABLED": "true",
+                        "DIARY_AUTO_SYNC_SUMMARY_ENABLED": "true",
+                        "CONTINUITY_AUTO_ORGANIZE_ENABLED": "true",
+                        "CONTINUITY_INCLUDE_TOPICS": "true",
+                        "CONTINUITY_INCLUDE_TODOS": "true",
+                        "CONTINUITY_AUTO_POLL_MINUTES": "1440",
+                    }
+                    if not db_cfg.get("CONTINUITY_RECENT_DAYS"):
+                        _continuity_defaults["CONTINUITY_RECENT_DAYS"] = "2"
+                    for _key, _value in _continuity_defaults.items():
+                        await set_gateway_config(_key, _value)
+                        db_cfg[_key] = _value
+                    await set_gateway_config(_continuity_migration_key, "true")
+                    db_cfg[_continuity_migration_key] = "true"
+                    print("[continuity] applied automatic summary/topic/todo defaults once", flush=True)
                 if db_cfg:
                     _RESTORE_MAIN = {
                         "API_BASE_URL": str, "API_KEY": str, "DEFAULT_MODEL": str,
