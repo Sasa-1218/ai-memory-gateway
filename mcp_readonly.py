@@ -10,6 +10,7 @@ TOOLS=[
  {"name":"read_topic_card","description":"Read one topic card by stable topic_id.","inputSchema":{"type":"object","properties":{"topic_id":{"type":"string","minLength":1,"maxLength":200}},"required":["topic_id"],"additionalProperties":False}},
  {"name":"read_experience","description":"Read one approved/reviewed experience card and its verified source messages when available.","inputSchema":{"type":"object","properties":{"card_id":{"type":"integer","minimum":1}},"required":["card_id"],"additionalProperties":False}},
  {"name":"read_summary_source","description":"Read current summary parts and its verified checkpoint metadata.","inputSchema":{"type":"object","properties":{},"additionalProperties":False}},
+ {"name":"read_document","description":"Read one long-term document, letter, setting or archived text by doc_id.","inputSchema":{"type":"object","properties":{"doc_id":{"type":"string","minLength":1,"maxLength":200}},"required":["doc_id"],"additionalProperties":False}},
 ]
 
 def make_reply(request_id,*,result=None,error=None):
@@ -18,7 +19,7 @@ def err(code,message):return {"code":code,"message":message}
 def _tool_result(payload):
     return {"content":[{"type":"text","text":json.dumps(payload,ensure_ascii=False,default=str)}],"isError":False}
 
-async def dispatch(request,*,search,lineage,original_search=None,diary=None,topics=None,topic=None,experience=None,summary=None):
+async def dispatch(request,*,search,lineage,original_search=None,diary=None,topics=None,topic=None,experience=None,summary=None,document=None):
     if not isinstance(request,dict) or request.get("jsonrpc")!="2.0":return make_reply(None,error=err(-32600,"Invalid Request"))
     rid=request.get("id");method=request.get("method")
     if method=="notifications/initialized" and rid is None:return None
@@ -69,5 +70,10 @@ async def dispatch(request,*,search,lineage,original_search=None,diary=None,topi
     elif name=="read_summary_source":
         if summary is None:return make_reply(rid,error=err(-32601,"Tool unavailable"))
         payload=await summary()
+    elif name=="read_document":
+        if document is None:return make_reply(rid,error=err(-32601,"Tool unavailable"))
+        did=args.get("doc_id")
+        if not isinstance(did,str) or not 1<=len(did)<=200:return make_reply(rid,error=err(-32602,"Invalid document ID"))
+        payload=await document(did)
     else:return make_reply(rid,error=err(-32602,"Unknown tool"))
     return make_reply(rid,result=_tool_result(payload))
