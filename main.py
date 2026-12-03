@@ -8409,6 +8409,52 @@ async def api_create_diary(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+@app.post("/api/continuity/diary/{entry_id}/regenerate")
+async def api_regenerate_diary(entry_id: int):
+    rows=await list_diary_entries(limit=1000,status="active")
+    item=next((x for x in rows if int(x.get("id") or 0)==entry_id),None)
+    if not item:
+        raise HTTPException(status_code=404,detail="diary_not_found")
+    source_ids=[int(x) for x in item.get("source_message_ids") or [] if isinstance(x,int)]
+    session_id=str(item.get("source_session_id") or "")
+    if not source_ids or not session_id:
+        raise HTTPException(status_code=409,detail="diary_has_no_verified_source_messages")
+    messages=await get_experience_source_messages(session_id,message_ids=source_ids)
+    found_ids={int(x["id"]) for x in messages}
+    if found_ids!=set(source_ids):
+        raise HTTPException(status_code=409,detail="diary_source_messages_missing")
+    transcript="\n".join(
+        f"[#{m['id']} {m['role']} {m['created_at']}] {m['content']}" for m in messages)
+    prompt=f"""根据下面真实聊天原文，重写这一篇日历日记正文。保持第一人称：我=林星遥，你=Sasa。
+保留具体生活细节、原话和情绪转折；不做人格分析，不补写原文没有的心理活动。
+日期范围：{item['date_start']} 至 {item['date_end']}
+标题：{item.get('title') or ''}
+原文：
+{transcript}
+只输出新的日记正文，不输出解释。"""
+    if not MEMORY_API_BASE_URL or not MEMORY_API_KEY or not MEMORY_MODEL:
+        raise HTTPException(status_code=503,detail="memory_config_missing")
+    body={"model":MEMORY_MODEL,"messages":[{"role":"user","content":prompt}],
+          "temperature":0.2,"top_p":0.9,"stream":False}
+    _apply_memory_thinking_option(body)
+    async with _httpx_client_for_url(MEMORY_API_BASE_URL,180.0) as client:
+        response=await client.post(MEMORY_API_BASE_URL,
+            headers={"Authorization":f"Bearer {MEMORY_API_KEY}","Content-Type":"application/json"},json=body)
+    response.raise_for_status()
+    data=response.json()
+    new_content=((((data.get("choices") or [{}])[0] or {}).get("message") or {}).get("content") or "").strip()
+    if not new_content:
+        raise HTTPException(status_code=502,detail="empty_regeneration")
+    updated=await update_diary_entry(entry_id,{"content":new_content},reason="ai_regenerate_from_verified_sources")
+    usage=data.get("usage") or {}
+    if usage:
+        try:
+            await save_token_usage(session_id,MEMORY_MODEL,int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),int(usage.get("total_tokens") or 0),
+                usage_type="diary_regeneration")
+        except Exception: pass
+    return {"item":updated,"source_message_ids":source_ids}
+
 @app.put("/api/continuity/diary/{entry_id}")
 async def api_update_diary(entry_id: int, request: Request):
     body=await request.json()
