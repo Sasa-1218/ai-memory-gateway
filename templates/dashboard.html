@@ -1226,24 +1226,54 @@
                 </div>
 
                 <div class="card settings-card">
-                    <h3 class="settings-group-title">客户端 System</h3>
+                    <h3 class="settings-group-title">客户端 System / 世界书</h3>
                     <div class="settings-field settings-toggle-row">
                         <div>
-                            <label>允许客户端 System 注入</label>
-                            <small class="form-hint">关闭时，Aru/Kelivo 发送的 system 不进入上游；网关自己的 System Prompt 仍正常使用。</small>
+                            <label>客户端基础 System</label>
+                            <small class="form-hint">控制 Aru/Kelivo 自己的基础 system 提示。关闭后不会影响 World lore。</small>
                         </div>
-                        <label class="toggle"><input type="checkbox" id="set-CLIENT_SYSTEM_PASSTHROUGH"><span class="toggle-slider"></span></label>
+                        <label class="toggle"><input type="checkbox" id="set-CLIENT_BASE_SYSTEM_PASSTHROUGH"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div>
+                            <label>World lore 世界书</label>
+                            <small class="form-hint">独立控制客户端匹配出的世界书内容是否进入上游模型。建议按你的原使用方式保持开启。</small>
+                        </div>
+                        <label class="toggle"><input type="checkbox" id="set-CLIENT_WORLDBOOK_PASSTHROUGH"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field settings-toggle-row">
+                        <div>
+                            <label>Aru 原生组件说明</label>
+                            <small class="form-hint">控制 aru-card / aru-app 等组件语法说明是否进入上游；不使用组件时可以关闭省 token。</small>
+                        </div>
+                        <label class="toggle"><input type="checkbox" id="set-CLIENT_ARU_COMPONENTS_PASSTHROUGH"><span class="toggle-slider"></span></label>
                     </div>
                     <div class="settings-field settings-toggle-row">
                         <div>
                             <label>捕获最近一次客户端 System</label>
-                            <small class="form-hint">只用于诊断查看；可在关闭注入时单独开启。只保存在当前网关进程内，重启即清空。</small>
+                            <small class="form-hint">只用于诊断查看，独立于上面三个注入开关；重启后清空。</small>
                         </div>
                         <label class="toggle"><input type="checkbox" id="set-CLIENT_SYSTEM_CAPTURE"><span class="toggle-slider"></span></label>
                     </div>
                     <div class="settings-field">
                         <button class="btn btn-secondary" type="button" onclick="loadClientSystemDiagnostic()">查看最近一次客户端 System</button>
                         <pre id="client-system-diagnostic" style="white-space:pre-wrap;max-height:280px;overflow:auto;margin-top:10px;"></pre>
+                    </div>
+                </div>
+
+                <div class="card settings-card">
+                    <h3 class="settings-group-title">IO / 生活感知</h3>
+                    <div class="settings-field settings-toggle-row">
+                        <div>
+                            <label>接收 IO 感知数据</label>
+                            <small class="form-hint">关闭后 /v1/io/context/events 不再写入新的设备/环境事件；已有数据保留。</small>
+                        </div>
+                        <label class="toggle"><input type="checkbox" id="set-IO_CONTEXT_INGEST_ENABLED"><span class="toggle-slider"></span></label>
+                    </div>
+                    <div class="settings-field">
+                        <label>最小接收间隔（秒）</label>
+                        <input type="number" id="set-IO_CONTEXT_INGEST_INTERVAL_SECONDS" class="input" min="0" step="1" placeholder="0">
+                        <small class="form-hint">0 = 不限频；例如 60 = 两批感知写入至少间隔 60 秒。当前 IO 仍只入库，不自动注入聊天。</small>
                     </div>
                 </div>
 
