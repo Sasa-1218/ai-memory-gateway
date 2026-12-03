@@ -1001,6 +1001,64 @@ def _first_reported(*values):
     return "not_reported"
 
 
+def _diagnostic_content_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            str(item.get("text") or "")
+            for item in content
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+    if content is None:
+        return ""
+    return str(content)
+
+
+def _capture_outbound_diagnostic(request: Request, body: dict, cache_diag: dict,
+                                 client_system_segments: dict | None = None) -> None:
+    """Capture final provider-bound structure without image/base64 payloads."""
+    if not OUTBOUND_DIAGNOSTIC_CAPTURE:
+        return
+    messages = body.get("messages") or []
+    rows = []
+    for index, message in enumerate(messages):
+        text = _diagnostic_content_text(message.get("content"))
+        rows.append({
+            "index": index,
+            "role": message.get("role"),
+            "chars": len(text),
+            "head": text[:220],
+            "has_tool_calls": bool(message.get("tool_calls")),
+            "tool_call_id": bool(message.get("tool_call_id")),
+            "multimodal": _multimodal_diag(message.get("content")),
+        })
+    params = {}
+    for key in (
+        "model", "temperature", "top_p", "max_tokens", "max_completion_tokens",
+        "frequency_penalty", "presence_penalty", "reasoning_effort", "seed",
+        "stop", "stream",
+    ):
+        if key in body:
+            params[key] = body.get(key)
+    item = {
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "user_agent": request.headers.get("user-agent", ""),
+        "client_name": request.headers.get("x-client-name", ""),
+        "incoming_system_segments": client_system_segments or {},
+        "generation_params": params,
+        "cache": dict(cache_diag or {}),
+        "messages": rows,
+        "message_count": len(rows),
+        "current_user_index": max(
+            (row["index"] for row in rows if row["role"] == "user"), default=None
+        ),
+    }
+    _outbound_diagnostic_history.append(item)
+    if len(_outbound_diagnostic_history) > 12:
+        del _outbound_diagnostic_history[:-12]
+
+
 def _log_cache_build_diag(diag: dict):
     if not diag:
         return
@@ -5285,6 +5343,7 @@ async def chat_completions(request: Request):
     if CACHE_PARTITION_ENABLED and not _is_anthropic_model(model):
         _strip_cache_control(body.get("messages", []))
     cache_diag["sent_breakpoints"] = _count_cache_breakpoints(body.get("messages", []))
+    _capture_outbound_diagnostic(request, body, cache_diag, client_system_segments)
     _log_cache_build_diag(cache_diag)
     for _diag_msg in reversed(body.get("messages", [])):
         if _diag_msg.get("role") == "user":
@@ -8153,6 +8212,16 @@ async def get_settings():
     except Exception as e:
         print(f"[get_settings] 错误: {e}")
         return {"error": str(e)}
+
+
+@app.get("/api/outbound-diagnostic")
+async def get_outbound_diagnostic():
+    """Return recent final provider-bound message-layout snapshots."""
+    return {
+        "status": "ok",
+        "capture_enabled": OUTBOUND_DIAGNOSTIC_CAPTURE,
+        "items": list(reversed(_outbound_diagnostic_history)),
+    }
 
 
 @app.get("/api/client-system-diagnostic")
