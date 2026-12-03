@@ -109,6 +109,18 @@ async def init_continuity_tables():
         await c.execute("""CREATE TABLE IF NOT EXISTS continuity_jobs(
           job_key TEXT PRIMARY KEY, checkpoint TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'idle',
           last_error TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+        await c.execute("""CREATE TABLE IF NOT EXISTS long_documents(
+          id BIGSERIAL PRIMARY KEY, doc_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'document', content TEXT NOT NULL,
+          tags JSONB NOT NULL DEFAULT '[]'::jsonb, source_label TEXT NOT NULL DEFAULT '',
+          version INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active'
+          CHECK(status IN('active','archived','deleted')),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+        await c.execute("""CREATE INDEX IF NOT EXISTS idx_long_documents_kind ON long_documents(kind,updated_at DESC)""")
+        await c.execute("""CREATE TABLE IF NOT EXISTS long_document_versions(
+          id BIGSERIAL PRIMARY KEY, document_id BIGINT NOT NULL REFERENCES long_documents(id) ON DELETE CASCADE,
+          version INTEGER NOT NULL, snapshot JSONB NOT NULL, reason TEXT NOT NULL DEFAULT '',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(document_id,version))""")
 
 def _times(item):
     for k in ("created_at","updated_at","due_at"):
@@ -262,11 +274,52 @@ async def upsert_todo(data,reason="manual_update"):
             _ids(data.get("diary_entry_ids")))
         return _todo(r)
 
+def _document(row):
+    x=dict(row);x["tags"]=_json(x.get("tags"),[]);return _times(x)
+
+async def list_documents(kind=None,query="",limit=100,status="active"):
+    pool=await db.get_pool();limit=max(1,min(int(limit),500));where=["status=$1"];params=[status]
+    if kind:
+      params.append(kind);where.append("kind=$"+str(len(params)))
+    if query:
+      params.append(query);where.append("(title ILIKE '%' || $"+str(len(params))+" || '%' OR content ILIKE '%' || $"+str(len(params))+" || '%')")
+    params.append(limit);ph="$"+str(len(params))
+    sql="SELECT * FROM long_documents WHERE "+" AND ".join(where)+" ORDER BY updated_at DESC LIMIT "+ph
+    async with pool.acquire() as c:return [_document(r) for r in await c.fetch(sql,*params)]
+
+async def upsert_document(data,reason="manual_update"):
+    title=str(data.get("title") or "").strip();content=str(data.get("content") or "")
+    if not title or not content.strip():raise ValueError("title_and_content_required")
+    did=str(data.get("doc_id") or uuid.uuid4());pool=await db.get_pool()
+    async with pool.acquire() as c:
+      async with c.transaction():
+        old=await c.fetchrow("SELECT * FROM long_documents WHERE doc_id=$1 FOR UPDATE",did)
+        if old:
+          await _snapshot(c,"long_documents",old["id"],"long_document_versions","document_id",reason)
+          r=await c.fetchrow("""UPDATE long_documents SET title=$2,kind=$3,content=$4,tags=$5::jsonb,
+            source_label=$6,status=$7,version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",
+            old["id"],title,str(data.get("kind",old["kind"]))[:40],content,
+            json.dumps(_strings(data.get("tags",_json(old["tags"],[]))),ensure_ascii=False),
+            str(data.get("source_label",old["source_label"]))[:300],str(data.get("status",old["status"])))
+        else:
+          r=await c.fetchrow("""INSERT INTO long_documents(doc_id,title,kind,content,tags,source_label,status)
+            VALUES($1,$2,$3,$4,$5::jsonb,$6,$7) RETURNING *""",did,title,str(data.get("kind") or "document")[:40],
+            content,json.dumps(_strings(data.get("tags")),ensure_ascii=False),str(data.get("source_label") or "")[:300],
+            str(data.get("status") or "active"))
+        return _document(r)
+
+async def read_document(doc_id):
+    pool=await db.get_pool()
+    async with pool.acquire() as c:
+      r=await c.fetchrow("SELECT * FROM long_documents WHERE doc_id=$1 AND status!='deleted'",doc_id)
+      return _document(r) if r else None
+
 async def list_versions(kind: str, item_id: int, limit: int = 50):
     mapping={
       "diary":("diary_entry_versions","diary_entry_id"),
       "topic":("topic_card_versions","topic_card_id"),
       "todo":("todo_item_versions","todo_item_id"),
+      "document":("long_document_versions","document_id"),
     }
     if kind not in mapping: raise ValueError("invalid_kind")
     table,fk=mapping[kind];pool=await db.get_pool();limit=max(1,min(int(limit),200))
@@ -282,6 +335,7 @@ async def restore_version(kind: str, item_id: int, version: int):
       "diary":("diary_entry_versions","diary_entry_id","diary_entries"),
       "topic":("topic_card_versions","topic_card_id","topic_cards"),
       "todo":("todo_item_versions","todo_item_id","todo_items"),
+      "document":("long_document_versions","document_id","long_documents"),
     }
     if kind not in mapping: raise ValueError("invalid_kind")
     versions,fk,table=mapping[kind];pool=await db.get_pool()
@@ -311,6 +365,15 @@ async def restore_version(kind: str, item_id: int, version: int):
             json.dumps(_strings(_json(snap.get("next_steps"),[])),ensure_ascii=False),_ids(snap.get("source_message_ids")),
             _ids(snap.get("diary_entry_ids")),str(snap.get("status") or "active"))
           return _topic(r)
+        if kind=="document":
+          old=await _snapshot(c,table,item_id,versions,fk,"restore_version")
+          if not old:return None
+          r=await c.fetchrow("""UPDATE long_documents SET title=$2,kind=$3,content=$4,tags=$5::jsonb,
+            source_label=$6,status=$7,version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",
+            item_id,str(snap.get("title") or ""),str(snap.get("kind") or "document"),str(snap.get("content") or ""),
+            json.dumps(_strings(_json(snap.get("tags"),[])),ensure_ascii=False),str(snap.get("source_label") or ""),
+            str(snap.get("status") or "active"))
+          return _document(r)
         old=await _snapshot(c,table,item_id,versions,fk,"restore_version")
         if not old:return None
         due=snap.get("due_at")
