@@ -65,6 +65,12 @@ from client_system_filter import (
     filter_client_system_messages,
     summarize_client_system_messages,
 )
+from continuity_memory import (
+    init_continuity_tables, list_diary_entries, create_diary_entry,
+    update_diary_entry, parse_explicit_dated_summary_sections,
+    import_explicit_summary_sections, list_topic_cards, upsert_topic_card,
+    list_todos, upsert_todo, build_continuity_context,
+)
 
 # ============================================================
 # 配置项 —— 全部从环境变量读取，部署时在云平台面板里设置
@@ -123,6 +129,12 @@ IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INT
 IO_CONTEXT_CHAT_ENABLED = os.getenv("IO_CONTEXT_CHAT_ENABLED", "false").lower() == "true"
 IO_CONTEXT_CHAT_EVERY_ROUNDS = max(1, int(os.getenv("IO_CONTEXT_CHAT_EVERY_ROUNDS", "4")))
 IO_CONTEXT_CHAT_MAX_CHARS = max(200, min(int(os.getenv("IO_CONTEXT_CHAT_MAX_CHARS", "1200")), 4000))
+CONTINUITY_CONTEXT_ENABLED = os.getenv("CONTINUITY_CONTEXT_ENABLED", "false").lower() == "true"
+CONTINUITY_RECENT_DAYS = max(0, min(int(os.getenv("CONTINUITY_RECENT_DAYS", "2")), 30))
+CONTINUITY_MAX_CHARS = max(0, min(int(os.getenv("CONTINUITY_MAX_CHARS", "3500")), 20000))
+CONTINUITY_INCLUDE_TOPICS = os.getenv("CONTINUITY_INCLUDE_TOPICS", "true").lower() == "true"
+CONTINUITY_INCLUDE_TODOS = os.getenv("CONTINUITY_INCLUDE_TODOS", "true").lower() == "true"
+DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "false").lower() == "true"
 
 # Cloudflare Access：用于 Dashboard 页面和 Dashboard 私有接口
 # CF_ACCESS_TEAM_DOMAIN 示例：https://your-team.cloudflareaccess.com
@@ -541,6 +553,7 @@ async def lifespan(app: FastAPI):
     if MEMORY_ENABLED:
         try:
             await init_tables()
+            await init_continuity_tables()
             await ensure_token_usage_table()
             count = await get_all_memories_count()
             print(f"✅ 记忆系统已启动，当前记忆数量：{count}")
@@ -590,6 +603,12 @@ async def lifespan(app: FastAPI):
                         "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
                         "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
                         "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
+                        "CONTINUITY_CONTEXT_ENABLED": lambda v: _parse_bool(v),
+                        "CONTINUITY_RECENT_DAYS": lambda v: max(0, min(int(v), 30)),
+                        "CONTINUITY_MAX_CHARS": lambda v: max(0, min(int(v), 20000)),
+                        "CONTINUITY_INCLUDE_TOPICS": lambda v: _parse_bool(v),
+                        "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
+                        "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
                         "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
                         "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
                         "SUMMARY_API_BASE_URL": str, "SUMMARY_API_KEY": str,
@@ -1879,6 +1898,21 @@ def _apply_breakpoint(msg: dict) -> bool:
     return False
 
 
+async def build_continuity_context_text() -> str:
+    if not CONTINUITY_CONTEXT_ENABLED:
+        return ""
+    try:
+        return await build_continuity_context(
+            recent_days=CONTINUITY_RECENT_DAYS,
+            max_chars=CONTINUITY_MAX_CHARS,
+            include_topics=CONTINUITY_INCLUDE_TOPICS,
+            include_todos=CONTINUITY_INCLUDE_TODOS,
+        )
+    except Exception as exc:
+        print(f"[continuity-context] skipped {type(exc).__name__}", flush=True)
+        return ""
+
+
 async def build_partitioned_messages(
     session_id: str,
     all_messages: list,
@@ -2116,6 +2150,13 @@ async def build_partitioned_messages(
             rotation_count = 0
         if committed and not rotation_failed:
             await _record_summary_success_safe(session_id)
+            if DIARY_AUTO_SYNC_SUMMARY_ENABLED:
+                try:
+                    await import_explicit_summary_sections(
+                        session_id, summary_parts, generator_model=CACHE_SUMMARY_MODEL,
+                    )
+                except Exception as diary_error:
+                    print(f"[diary-sync] skipped {type(diary_error).__name__}", flush=True)
         summary_total = sum(len(p) for p in summary_parts)
         print(f"🔄 轮转完成(共{rotation_count}次): 摘要{len(summary_parts)}段/{summary_total}字, A区{len(a_msgs)}条, B区{len(b_msgs)}条")
         if cache_diag is not None:
@@ -2185,6 +2226,9 @@ async def build_partitioned_messages(
     
     if current_user_msg:
         parts = [build_time_injection()]
+        continuity_text = await build_continuity_context_text() if user_message else ""
+        if continuity_text:
+            parts.append(continuity_text)
         io_text = await build_io_context_text(session_id) if user_message else ""
         if io_text:
             parts.append(io_text)
@@ -2216,6 +2260,7 @@ async def build_partitioned_messages(
             if experience_text:
                 parts.append(experience_text)
         if cache_diag is not None:
+            cache_diag["continuity_chars"] = len(continuity_text)
             cache_diag["io_chars"] = len(io_text)
             cache_diag["memory_chars"] = len(mem_text)
             cache_diag["experience_chars"] = len(experience_text)
@@ -2273,6 +2318,9 @@ async def _build_basic_cached(
     
     if current_user_msg:
         parts = [build_time_injection()]
+        continuity_text = await build_continuity_context_text() if user_message else ""
+        if continuity_text:
+            parts.append(continuity_text)
         io_text = await build_io_context_text(get_active_session_id()) if user_message else ""
         if io_text:
             parts.append(io_text)
@@ -2305,6 +2353,7 @@ async def _build_basic_cached(
                 parts.append(experience_text)
         
         if cache_diag is not None:
+            cache_diag["continuity_chars"] = len(continuity_text)
             cache_diag["io_chars"] = len(io_text)
             cache_diag["memory_chars"] = len(mem_text)
             cache_diag["experience_chars"] = len(experience_text)
@@ -5335,6 +5384,7 @@ async def chat_completions(request: Request):
         messages = filtered_client_system + [m for m in messages if m.get("role") != "system"]
         memory_block = ""
         experience_text = ""
+        continuity_text = await build_continuity_context_text() if user_message else ""
         io_text = await build_io_context_text(get_active_session_id()) if user_message else ""
         if _shared_recall_budget_active():
             if EXPERIENCE_RECALL_ENABLED and user_message:
@@ -5358,6 +5408,9 @@ async def chat_completions(request: Request):
                     memory_block = (memory_block + "\n\n" + experience_text) if memory_block else experience_text
         if io_text:
             memory_block = (io_text + "\n\n" + memory_block) if memory_block else io_text
+        if continuity_text:
+            memory_block = (continuity_text + "\n\n" + memory_block) if memory_block else continuity_text
+        cache_diag["continuity_chars"] = len(continuity_text)
         cache_diag["io_chars"] = len(io_text)
         cache_diag["memory_chars"] = max(0, len(memory_block) - len(io_text) - (2 if io_text and memory_block != io_text else 0))
         cache_diag["experience_chars"] = len(experience_text)
@@ -8250,6 +8303,12 @@ async def get_settings():
             "IO_CONTEXT_CHAT_ENABLED": _parse_bool(db.get("IO_CONTEXT_CHAT_ENABLED"), IO_CONTEXT_CHAT_ENABLED),
             "IO_CONTEXT_CHAT_EVERY_ROUNDS": int(db.get("IO_CONTEXT_CHAT_EVERY_ROUNDS") or IO_CONTEXT_CHAT_EVERY_ROUNDS),
             "IO_CONTEXT_CHAT_MAX_CHARS": int(db.get("IO_CONTEXT_CHAT_MAX_CHARS") or IO_CONTEXT_CHAT_MAX_CHARS),
+            "CONTINUITY_CONTEXT_ENABLED": _parse_bool(db.get("CONTINUITY_CONTEXT_ENABLED"), CONTINUITY_CONTEXT_ENABLED),
+            "CONTINUITY_RECENT_DAYS": int(db.get("CONTINUITY_RECENT_DAYS") or CONTINUITY_RECENT_DAYS),
+            "CONTINUITY_MAX_CHARS": int(db.get("CONTINUITY_MAX_CHARS") or CONTINUITY_MAX_CHARS),
+            "CONTINUITY_INCLUDE_TOPICS": _parse_bool(db.get("CONTINUITY_INCLUDE_TOPICS"), CONTINUITY_INCLUDE_TOPICS),
+            "CONTINUITY_INCLUDE_TODOS": _parse_bool(db.get("CONTINUITY_INCLUDE_TODOS"), CONTINUITY_INCLUDE_TODOS),
+            "DIARY_AUTO_SYNC_SUMMARY_ENABLED": _parse_bool(db.get("DIARY_AUTO_SYNC_SUMMARY_ENABLED"), DIARY_AUTO_SYNC_SUMMARY_ENABLED),
             "SHADOW_MIND_RULES_ENABLED": _parse_bool(db.get("SHADOW_MIND_RULES_ENABLED"), SHADOW_MIND_RULES_ENABLED),
             "OUTBOUND_DIAGNOSTIC_CAPTURE": _parse_bool(db.get("OUTBOUND_DIAGNOSTIC_CAPTURE"), OUTBOUND_DIAGNOSTIC_CAPTURE),
             "CACHE_SUMMARY_MODEL":     db.get("CACHE_SUMMARY_MODEL") or str(CACHE_SUMMARY_MODEL),
@@ -8366,6 +8425,12 @@ async def save_settings(request: Request):
             "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
             "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
             "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
+            "CONTINUITY_CONTEXT_ENABLED": lambda v: _parse_bool(v),
+            "CONTINUITY_RECENT_DAYS": lambda v: max(0, min(int(v), 30)),
+            "CONTINUITY_MAX_CHARS": lambda v: max(0, min(int(v), 20000)),
+            "CONTINUITY_INCLUDE_TOPICS": lambda v: _parse_bool(v),
+            "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
+            "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
             "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
             "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
             "CACHE_SUMMARY_MODEL":   str,
