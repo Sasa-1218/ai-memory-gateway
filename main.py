@@ -364,7 +364,33 @@ EXPERIENCE_CARD_AUTO_BATCH_LIMIT = _env_int(
 # Approved-experience chat recall is optional; default is OFF.
 EXPERIENCE_RECALL_ENABLED = os.getenv("EXPERIENCE_RECALL_ENABLED", "false").lower() == "true"
 EXPERIENCE_RECALL_EVERY_ROUNDS = _env_int("EXPERIENCE_RECALL_EVERY_ROUNDS", 4)
-EXPERIENCE_RECALL_MAX_CARDS = _env_int("EXPERIENCE_RECALL_MAX_CARDS", 1)
+EXPERIENCE_RECALL_MAX_CARDS = 1  # One relevant card per successful recall.
+
+# The shared budget activates automatically with the user-facing experience
+# recall toggle. The separate environment flag also permits memory-only testing.
+# Both are false by default, preserving existing memory retrieval.
+SHARED_RECALL_BUDGET_ENABLED = os.getenv("SHARED_RECALL_BUDGET_ENABLED", "false").lower() == "true"
+SHARED_RECALL_MAX_CHARS = max(0, min(_env_int("SHARED_RECALL_MAX_CHARS", 6000), 30000))
+# Optional, literal alias dictionary for proper-noun search. Empty by default.
+MEMORY_QUERY_ALIASES_JSON = os.getenv("MEMORY_QUERY_ALIASES_JSON", "")
+MEMORY_PINNED_ENABLED = os.getenv("MEMORY_PINNED_ENABLED", "false").lower() == "true"
+MEMORY_RERANK_ENABLED = os.getenv("MEMORY_RERANK_ENABLED", "false").lower() == "true"
+MEMORY_DEDUP_ENABLED = os.getenv("MEMORY_DEDUP_ENABLED", "false").lower() == "true"
+MEMORY_RERANK_MODEL = os.getenv("MEMORY_RERANK_MODEL", "").strip()
+# Externally accessible read-only tools require a configured gateway secret.
+MCP_READONLY_ENABLED = os.getenv("MCP_READONLY_ENABLED", "false").lower() == "true"
+# A single concise experience cue may use at most 600 characters and 20% of
+# the common recall budget. The rest remains available to normal memories.
+SHARED_RECALL_CARD_MAX_CHARS = max(
+    0, min(_env_int("SHARED_RECALL_CARD_MAX_CHARS", 600),
+           600, SHARED_RECALL_MAX_CHARS // 5)
+)
+
+def _shared_recall_budget_active() -> bool:
+    """Dashboard experience toggle implies safe one-card shared budgeting."""
+    return bool(SHARED_RECALL_BUDGET_ENABLED or EXPERIENCE_RECALL_ENABLED)
+
+
 
 # 主动推送配置
 PUSH_SECRET = os.getenv("PUSH_SECRET", "")
@@ -741,17 +767,106 @@ async def gateway_auth_middleware(request: Request, call_next):
 # 记忆注入
 # ============================================================
 
-async def build_system_prompt_with_memories(user_message: str) -> str:
+def _memory_query_with_aliases(query: str) -> str:
+    if not MEMORY_QUERY_ALIASES_JSON:
+        return query
+    from memory_recall_extensions import expand_query_terms
+    return expand_query_terms(query, MEMORY_QUERY_ALIASES_JSON)
+
+
+async def _deduplicate_verified_memory_candidates(records):
+    """Opt-in conservative dedup: same verified session and source/text evidence."""
+    if not MEMORY_DEDUP_ENABLED or not records:
+        return records
+    try:
+        from recall_selection import select_recall_items
+        rows = [dict(record) for record in records]
+        ids = [row.get("id") for row in rows if type(row.get("id")) is int]
+        sources = await _db_module.get_memory_source_info(ids)
+        candidates = []
+        for row in rows:
+            metadata = sources.get(row.get("id"), {})
+            candidate = dict(row)
+            session = metadata.get("source_session") or ""
+            # Unknown sessions must not be treated as the same historical event.
+            candidate["source_session"] = session or "unknown-memory-" + str(row.get("id"))
+            candidate["source_message_ids"] = metadata.get("source_message_ids") or []
+            candidate["is_active"] = True
+            candidates.append(candidate)
+        selected = select_recall_items(
+            candidates, [], max_items=len(candidates),
+            max_chars=sum(len(str(c.get("content") or "")) for c in candidates) + 1,
+        )
+        chosen_ids = {item["id"] for item in selected}
+        return [row for row in records if row.get("id") in chosen_ids]
+    except Exception as exc:
+        print(f"[memory-dedup] fallback {type(exc).__name__}", flush=True)
+        return records
+
+
+async def _rerank_memory_candidates(user_message: str, records):
+    """Optional paid rerank, with strict fallback on errors or unavailable model."""
+    if not MEMORY_RERANK_ENABLED or not MEMORY_RERANK_MODEL:
+        return records
+    from recall_rerank import rerank
+    try:
+        candidates = [dict(record) for record in records[:20]]
+        if not candidates:
+            return records
+        ranked = await rerank(MEMORY_RERANK_MODEL, user_message[:500], candidates, "memory")
+        if ranked is None:
+            return records  # Provider unavailable: never lose existing retrieval.
+        return ranked  # Valid no-match is intentionally an empty selection.
+    except Exception as exc:
+        print(f"[memory-rerank] fallback {type(exc).__name__}", flush=True)
+        return records
+
+
+async def _read_pinned_memory_text(max_chars: int | None) -> str:
+    """Pinned memory is optional, bounded, and only ever reads active user pins."""
+    if not MEMORY_PINNED_ENABLED:
+        return "", []
+    from memory_recall_extensions import pinned_lines
+    try:
+        rows = await _db_module.get_pinned_memories(limit=4)
+        cap = min(900, max_chars) if max_chars is not None else 900
+        return pinned_lines(rows, max_chars=cap, return_ids=True)
+    except Exception as exc:
+        print(f"[pinned-memory] skipped {type(exc).__name__}", flush=True)
+        return "", []
+
+
+def _join_pinned_memory(pinned: str, normal: str, max_chars: int | None):
+    if not pinned:
+        return normal
+    if not normal:
+        return pinned
+    combined = pinned + "\n\n" + normal
+    if max_chars is not None and len(combined) > max_chars:
+        return pinned
+    return combined
+
+
+async def build_system_prompt_with_memories(user_message: str, max_chars: int | None = None) -> str:
     """构建记忆数据块（不含人设，由调用方追加到人设末尾）"""
     if not MEMORY_ENABLED or not MEMORY_EXTRACT_ENABLED:
         return ""
-    if MAX_MEMORIES_INJECT <= 0:
+    if MAX_MEMORIES_INJECT <= 0 and not MEMORY_PINNED_ENABLED:
         return ""
 
     try:
-        memories = await search_memories(user_message, limit=MAX_MEMORIES_INJECT)
+        pinned, pinned_ids = await _read_pinned_memory_text(max_chars)
+        remaining = max(0, max_chars - len(pinned) - (2 if pinned else 0)) if max_chars is not None else None
+        memories = await search_memories(
+            _memory_query_with_aliases(user_message), limit=MAX_MEMORIES_INJECT,
+        ) if MAX_MEMORIES_INJECT > 0 else []
+        if memories:
+            memories = await _deduplicate_verified_memory_candidates(memories)
+            memories = await _rerank_memory_candidates(user_message, memories)
+            if pinned_ids:
+                memories = [mem for mem in memories if mem.get("id") not in pinned_ids]
         if not memories:
-            return ""
+            return pinned
 
         memory_lines = []
         for mem in memories:
@@ -765,10 +880,13 @@ async def build_system_prompt_with_memories(user_message: str) -> str:
                 except:
                     date_str = f"[{str(mem['created_at'])[:10]}] "
             memory_lines.append(f"- {date_str}{mem['content']}")
+        if max_chars is not None:
+            from recall_budget import fit_memory_entries
+            return _join_pinned_memory(pinned, fit_memory_entries(memory_lines, remaining), max_chars)
         memory_text = "\n".join(memory_lines)
 
         print(f"📚 注入了 {len(memories)} 条相关记忆")
-        return f"<脑海中浮现的既往事实>\n{memory_text}\n</脑海中浮现的既往事实>"
+        return _join_pinned_memory(pinned, f"<脑海中浮现的既往事实>\n{memory_text}\n</脑海中浮现的既往事实>", max_chars)
 
     except Exception as e:
         print(f"⚠️  记忆检索失败: {e}")
@@ -1978,12 +2096,30 @@ async def build_partitioned_messages(
     if current_user_msg:
         parts = [build_time_injection()]
         
-        if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
-            mem_text = await build_memory_text(user_message)
+        mem_text = ""
+        experience_text = ""
+        if _shared_recall_budget_active():
+            # Retrieve cards first: their size determines the remaining budget.
+            # The memory search still returns individually ranked records.
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, session_id)
+            remaining = max(0, SHARED_RECALL_MAX_CHARS - len(experience_text)
+                            - (2 if experience_text else 0))
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                mem_text = await build_memory_text(user_message, max_chars=remaining)
+            from recall_budget import combine_recall_blocks
+            combined = combine_recall_blocks(
+                mem_text, experience_text, max_chars=SHARED_RECALL_MAX_CHARS,
+            )
+            if combined:
+                parts.append(combined)
+        else:
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                mem_text = await build_memory_text(user_message)
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, session_id)
             if mem_text:
                 parts.append(mem_text)
-        if EXPERIENCE_RECALL_ENABLED and user_message:
-            experience_text = await build_experience_recall(user_message, session_id)
             if experience_text:
                 parts.append(experience_text)
         
@@ -1991,6 +2127,7 @@ async def build_partitioned_messages(
             "role": "user",
             "content": _build_injected_user_content(current_user_msg.get('content'), parts),
         })
+    
     
     bp_count = 1 + (1 if summary_parts else 0) + (1 if cleaned_a else 0) + (1 if b_msgs else 0)
     summary_total = sum(len(p) for p in summary_parts)
@@ -2039,12 +2176,30 @@ async def _build_basic_cached(
     if current_user_msg:
         parts = [build_time_injection()]
         
-        if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
-            mem_text = await build_memory_text(user_message)
+        mem_text = ""
+        experience_text = ""
+        if _shared_recall_budget_active():
+            # Retrieve cards first: their size determines the remaining budget.
+            # The memory search still returns individually ranked records.
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, get_active_session_id())
+            remaining = max(0, SHARED_RECALL_MAX_CHARS - len(experience_text)
+                            - (2 if experience_text else 0))
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                mem_text = await build_memory_text(user_message, max_chars=remaining)
+            from recall_budget import combine_recall_blocks
+            combined = combine_recall_blocks(
+                mem_text, experience_text, max_chars=SHARED_RECALL_MAX_CHARS,
+            )
+            if combined:
+                parts.append(combined)
+        else:
+            if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
+                mem_text = await build_memory_text(user_message)
+            if EXPERIENCE_RECALL_ENABLED and user_message:
+                experience_text = await build_experience_recall(user_message, get_active_session_id())
             if mem_text:
                 parts.append(mem_text)
-        if EXPERIENCE_RECALL_ENABLED and user_message:
-            experience_text = await build_experience_recall(user_message, get_active_session_id())
             if experience_text:
                 parts.append(experience_text)
         
@@ -2052,6 +2207,7 @@ async def _build_basic_cached(
             "role": "user",
             "content": _build_injected_user_content(current_user_msg.get('content'), parts),
         })
+    
     
     bp_count = 1 + (1 if history else 0)
     print(f"🔒 基础缓存(降级): BP×{bp_count} | 历史{len(history)}条 | 总{len(result)}条messages")
@@ -2075,25 +2231,38 @@ async def build_experience_recall(user_message: str, session_id: str) -> str:
     """Only approved visible cards, exact cues, with persistent anti-repeat state."""
     if not EXPERIENCE_RECALL_ENABLED or not user_message or not session_id:
         return ""
+    if _shared_recall_budget_active() and SHARED_RECALL_CARD_MAX_CHARS < 80:
+        return ""  # Budget too small for a meaningful, properly labelled cue.
     try:
         from database import retrieve_experience_recall
         return await retrieve_experience_recall(
             session_id, user_message,
-            EXPERIENCE_RECALL_EVERY_ROUNDS, EXPERIENCE_RECALL_MAX_CARDS,
+            EXPERIENCE_RECALL_EVERY_ROUNDS,
+            1,
+            max_chars=SHARED_RECALL_CARD_MAX_CHARS if _shared_recall_budget_active() else None,
         )
     except Exception as exc:
         print(f"[experience-recall] skipped: {type(exc).__name__}", flush=True)
         return ""
 
 
-async def build_memory_text(user_message: str) -> str:
+async def build_memory_text(user_message: str, max_chars: int | None = None) -> str:
     """搜索记忆并格式化为注入文本（分区缓存模式用）"""
-    if MAX_MEMORIES_INJECT <= 0:
+    if MAX_MEMORIES_INJECT <= 0 and not MEMORY_PINNED_ENABLED:
         return ""
     try:
-        memories = await search_memories(user_message, limit=MAX_MEMORIES_INJECT)
+        pinned, pinned_ids = await _read_pinned_memory_text(max_chars)
+        remaining = max(0, max_chars - len(pinned) - (2 if pinned else 0)) if max_chars is not None else None
+        memories = await search_memories(
+            _memory_query_with_aliases(user_message), limit=MAX_MEMORIES_INJECT,
+        ) if MAX_MEMORIES_INJECT > 0 else []
+        if memories:
+            memories = await _deduplicate_verified_memory_candidates(memories)
+            memories = await _rerank_memory_candidates(user_message, memories)
+            if pinned_ids:
+                memories = [mem for mem in memories if mem.get("id") not in pinned_ids]
         if not memories:
-            return ""
+            return pinned
         
         memory_lines = []
         for mem in memories:
@@ -2107,9 +2276,13 @@ async def build_memory_text(user_message: str) -> str:
                 except:
                     date_str = f"[{str(mem['created_at'])[:10]}] "
             memory_lines.append(f"- {date_str}{mem['content']}")
-        
+        if max_chars is not None:
+            from recall_budget import fit_memory_entries
+            return _join_pinned_memory(pinned, fit_memory_entries(memory_lines, remaining), max_chars)
+
         print(f"📚 注入了 {len(memories)} 条相关记忆")
-        return "<脑海中浮现的既往事实>\n" + "\n".join(memory_lines) + "\n</脑海中浮现的既往事实>"
+        normal = "<脑海中浮现的既往事实>\n" + "\n".join(memory_lines) + "\n</脑海中浮现的既往事实>"
+        return _join_pinned_memory(pinned, normal, max_chars)
     except Exception as e:
         print(f"⚠️ 记忆检索失败: {e}")
         return ""
