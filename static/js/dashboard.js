@@ -4147,6 +4147,7 @@ async function loadOutboundDiagnostic() {
         el.textContent = items.map((item, idx) => {
             const cache = item.cache || {};
             const params = item.generation_params || {};
+            const recall = item.memory_recall || {};
             const lines = [
                 '—— #' + (idx + 1) + ' ' + (item.captured_at || '') + ' ——',
                 'UA: ' + (item.user_agent || '[空]'),
@@ -4161,6 +4162,12 @@ async function loadOutboundDiagnostic() {
                     ' / IO=' + (cache.io_chars ?? 0),
                 '当前用户消息 index=' + (item.current_user_index ?? '无') +
                     ' / 总 messages=' + (item.message_count ?? 0),
+                '记忆召回: 候选=' + JSON.stringify(recall.raw_candidate_ids || []) +
+                    ' / 去重后=' + JSON.stringify(recall.after_dedup_ids || []) +
+                    ' / 最终=' + JSON.stringify(recall.selected_ids || []) +
+                    ' / 固定=' + JSON.stringify(recall.pinned_ids || []) +
+                    ' / rerank=' + (!!recall.rerank_enabled) +
+                    ' / alias=' + (!!recall.alias_enabled),
             ];
             for (const m of (item.messages || [])) {
                 lines.push(
