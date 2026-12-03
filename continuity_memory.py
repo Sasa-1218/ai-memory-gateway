@@ -55,7 +55,7 @@ def parse_explicit_dated_summary_sections(parts):
             body=raw[m.end():(ms[i+1].start() if i+1<len(ms) else len(raw))].strip()
             if not body: continue
             heading=m.group(0).strip()
-            title=str(m.groupdict().get("title") or "").strip()
+            title=str(m.groupdict().get("title") or "").strip().lstrip("｜|·・:：-— ")
             if not title:
                 title=("当日摘要" if start==end else "跨日摘要")
             out.append({"part_index":part_i,"heading":heading,"date_start":start.isoformat(),
