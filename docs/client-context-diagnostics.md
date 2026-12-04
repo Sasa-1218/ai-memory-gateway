@@ -4,7 +4,7 @@
 
 ## System Prompt 的两层来源
 
-- **网关本地 System Prompt**：来自网关文件或 Dashboard 配置。
+- **网关 System Prompt**：优先读取数据库中的 Dashboard 配置，并在每次聊天请求中作为 Rora 的正式人格 Prompt 注入；`system_prompt.txt` 只在数据库没有配置时作为后备。
 - **客户端 System Prompt**：由 Kelivo、Aru 等客户端在本次请求的 `role=system` 中发送，并按网关透传设置处理。
 
 网关只在存在明确标记时识别 `World lore` 和 Aru 组件说明。若客户端已把主提示词、常驻世界书、关键词世界书、instruction、skill 或 metadata 合并成一段 `role=system`，诊断必须显示“来源不可再拆分”，不能把整段误称为单一人设。
