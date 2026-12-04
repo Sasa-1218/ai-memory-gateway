@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from database import get_pool, db_row_to_message
 
 CONFIRM_BOUNDARY = "确认摘要截止位置"
+CONFIRM_ROLLBACK = "确认回滚摘要边界"
 
 
 def _parts(raw):
@@ -34,6 +35,17 @@ def _token(session_id, state, rows):
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
     ).hexdigest()
+
+
+def _state_token(session_id, state):
+    payload = [
+        session_id, state["summary"], int(state["a_start_round"] or 0),
+        state["summary_checkpoint_user_id"],
+        state["updated_at"].isoformat() if state["updated_at"] else None,
+    ]
+    return hashlib.sha256(json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")
+    ).encode()).hexdigest()
 
 
 def _rounds(rows):
@@ -178,8 +190,9 @@ async def preview(session_id, before_id=None, limit=80, day=None, query=None, pa
     }
 
 
-async def confirm(session_id, first_unsummarized_user_id, state_token, confirmation, preview_max_id=None):
-    if confirmation != CONFIRM_BOUNDARY:
+async def confirm(session_id, first_unsummarized_user_id, state_token, confirmation,
+                  preview_max_id=None, dry_run=False, reason="", operator_name=""):
+    if not dry_run and confirmation != CONFIRM_BOUNDARY:
         raise HTTPException(400, "boundary_confirmation_required")
     if not session_id or type(first_unsummarized_user_id) is not int or first_unsummarized_user_id <= 0:
         raise HTTPException(400, "invalid_selected_user_id")
@@ -224,12 +237,30 @@ async def confirm(session_id, first_unsummarized_user_id, state_token, confirmat
                 and message.get("_history_id") is not None
             ]
             checkpoint = prior_user_ids[-1] if prior_user_ids else 0
+            proposed = {
+                "status": "dry_run" if dry_run else "aligned",
+                "session_id": session_id,
+                "first_unsummarized_user_id": first_unsummarized_user_id,
+                "checkpoint_user_id": checkpoint,
+                "effective_a_start_round": cursor,
+                "summary_content_changed": False,
+                "history_content_changed": False,
+                "current_state_token": _state_token(session_id, state),
+            }
+            if dry_run:
+                proposed["writes_database"] = False
+                return proposed
             snapshot = json.dumps({
                 "format": "summary_repair_snapshot_v1",
                 "reason": "confirmed_legacy_summary_boundary",
+                "requested_reason": str(reason or ""),
+                "operator": str(operator_name or ""),
+                "saved_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "summary_parts": _parts(state["summary"]),
+                "summary_hash": hashlib.sha256(str(state["summary"] or "").encode()).hexdigest(),
                 "a_start_round": int(state["a_start_round"] or 0),
                 "summary_checkpoint_user_id": None,
+                "updated_at": state["updated_at"].isoformat() if state["updated_at"] else None,
                 "first_unsummarized_user_id": first_unsummarized_user_id,
             }, ensure_ascii=False)
             archived = await conn.fetchrow(
@@ -242,13 +273,95 @@ async def confirm(session_id, first_unsummarized_user_id, state_token, confirmat
                 "a_start_round=$3,updated_at=NOW() WHERE session_id=$1",
                 session_id, checkpoint, cursor,
             )
+    proposed["snapshot_id"] = archived["id"]
+    return proposed
+
+
+async def rollback_preview(session_id, snapshot_id):
+    if not session_id or type(snapshot_id) is not int or snapshot_id <= 0:
+        raise HTTPException(400, "invalid_session_or_snapshot")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        state = await conn.fetchrow(
+            "SELECT summary,a_start_round,summary_checkpoint_user_id,updated_at "
+            "FROM session_cache_state WHERE session_id=$1", session_id)
+        archived = await conn.fetchrow(
+            "SELECT id,session_id,content,created_at FROM historical_summaries "
+            "WHERE id=$1 AND source='repair_snapshot'", snapshot_id)
+    if not state or not archived or archived["session_id"] != session_id:
+        raise HTTPException(404, "matching_repair_snapshot_not_found")
+    try:
+        snapshot = json.loads(archived["content"])
+    except (TypeError, ValueError):
+        raise HTTPException(409, "repair_snapshot_invalid")
+    if snapshot.get("format") != "summary_repair_snapshot_v1":
+        raise HTTPException(409, "repair_snapshot_invalid")
+    target_parts = snapshot.get("summary_parts") or []
     return {
-        "status": "aligned",
+        "status": "dry_run",
+        "writes_database": False,
         "session_id": session_id,
-        "first_unsummarized_user_id": first_unsummarized_user_id,
-        "checkpoint_user_id": checkpoint,
-        "effective_a_start_round": cursor,
-        "snapshot_id": archived["id"],
-        "summary_content_changed": False,
-        "history_content_changed": False,
+        "snapshot_id": snapshot_id,
+        "expected_current_state_token": _state_token(session_id, state),
+        "current": {
+            "summary_hash": hashlib.sha256(str(state["summary"] or "").encode()).hexdigest(),
+            "a_start_round": int(state["a_start_round"] or 0),
+            "summary_checkpoint_user_id": state["summary_checkpoint_user_id"],
+            "updated_at": state["updated_at"].isoformat() if state["updated_at"] else None,
+        },
+        "target": {
+            "summary_parts": target_parts,
+            "summary_hash": snapshot.get("summary_hash") or hashlib.sha256(
+                json.dumps(target_parts, ensure_ascii=False).encode()).hexdigest(),
+            "a_start_round": int(snapshot.get("a_start_round") or 0),
+            "summary_checkpoint_user_id": snapshot.get("summary_checkpoint_user_id"),
+            "updated_at_at_snapshot": snapshot.get("updated_at"),
+        },
     }
+
+
+async def rollback(session_id, snapshot_id, expected_current_state_token,
+                   confirmation, dry_run=False, reason="", operator_name=""):
+    preview = await rollback_preview(session_id, snapshot_id)
+    if dry_run:
+        return preview
+    if confirmation != CONFIRM_ROLLBACK:
+        raise HTTPException(400, "rollback_confirmation_required")
+    if expected_current_state_token != preview["expected_current_state_token"]:
+        raise HTTPException(409, "state_changed_refresh_rollback_preview")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            state = await conn.fetchrow(
+                "SELECT summary,a_start_round,summary_checkpoint_user_id,updated_at "
+                "FROM session_cache_state WHERE session_id=$1 FOR UPDATE", session_id)
+            if not state or _state_token(session_id, state) != expected_current_state_token:
+                raise HTTPException(409, "state_changed_refresh_rollback_preview")
+            target = preview["target"]
+            safety_snapshot = json.dumps({
+                "format": "summary_repair_snapshot_v1",
+                "reason": "before_boundary_rollback",
+                "requested_reason": str(reason or ""),
+                "operator": str(operator_name or ""),
+                "saved_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "summary_parts": _parts(state["summary"]),
+                "summary_hash": hashlib.sha256(str(state["summary"] or "").encode()).hexdigest(),
+                "a_start_round": int(state["a_start_round"] or 0),
+                "summary_checkpoint_user_id": state["summary_checkpoint_user_id"],
+                "updated_at": state["updated_at"].isoformat() if state["updated_at"] else None,
+                "rollback_source_snapshot_id": snapshot_id,
+            }, ensure_ascii=False)
+            safety = await conn.fetchrow(
+                "INSERT INTO historical_summaries(session_id,period_label,content,source) "
+                "VALUES($1,$2,$3,'repair_snapshot') RETURNING id",
+                session_id, "摘要边界回滚前自动快照", safety_snapshot)
+            await conn.execute(
+                "UPDATE session_cache_state SET summary=$2,a_start_round=$3,"
+                "summary_checkpoint_user_id=$4,updated_at=NOW() WHERE session_id=$1",
+                session_id, json.dumps(target["summary_parts"], ensure_ascii=False),
+                target["a_start_round"], target["summary_checkpoint_user_id"])
+    return {"status": "rolled_back", "session_id": session_id,
+            "snapshot_id": snapshot_id, "safety_snapshot_id": safety["id"],
+            "summary_hash": target["summary_hash"],
+            "a_start_round": target["a_start_round"],
+            "summary_checkpoint_user_id": target["summary_checkpoint_user_id"]}

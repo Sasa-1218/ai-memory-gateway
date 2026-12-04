@@ -73,7 +73,6 @@ class PostgresBoundaryIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.pool.close()
 
     async def test_snapshot_confirm_resume_and_rollback_real_sql(self):
-        import summary_repair
         before = await self.boundary.preview("test-session")
         self.assertEqual(before["total_persisted_users"], 12)
         self.assertEqual(before["stored_cursor"], 999)
@@ -98,10 +97,12 @@ class PostgresBoundaryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             snap = json.loads(snapshot["content"])
             self.assertEqual(snap["a_start_round"], 999)
             self.assertIsNone(snap["summary_checkpoint_user_id"])
-        # Verify the existing rollback API restores the exact pre-alignment state.
-        with patch.object(summary_repair, "get_pool", return_value=self.pool):
-            rolled = await summary_repair.rollback(
-                "test-session", result["snapshot_id"], summary_repair.ROLLBACK_CONFIRM)
+        rollback_preview = await self.boundary.rollback(
+            "test-session", result["snapshot_id"], "", "", dry_run=True)
+        self.assertFalse(rollback_preview["writes_database"])
+        rolled = await self.boundary.rollback(
+            "test-session", result["snapshot_id"],
+            rollback_preview["expected_current_state_token"], "确认回滚摘要边界")
         self.assertEqual(rolled["status"], "rolled_back")
         async with self.pool.acquire() as conn:
             restored = await conn.fetchrow(

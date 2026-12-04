@@ -7,6 +7,7 @@ messages, cache controls, recall results, or provider parameters.
 from __future__ import annotations
 
 import json
+import hashlib
 from typing import Any
 
 
@@ -37,6 +38,13 @@ def json_chars(value: Any) -> int:
         return len(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
     except Exception:
         return len(str(value))
+
+
+def stable_json_hash(value: Any) -> str:
+    payload = json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def messages_chars(messages: list[dict] | None) -> int:

@@ -366,6 +366,20 @@ async def init_tables():
                 value   TEXT DEFAULT ''
             );
         """)
+
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS system_prompt_snapshots (
+                id BIGSERIAL PRIMARY KEY,
+                prompt_text TEXT NOT NULL,
+                prompt_hash TEXT NOT NULL,
+                replacement_hash TEXT,
+                reason TEXT NOT NULL DEFAULT '',
+                operator_name TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL DEFAULT 'migration',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                restored_at TIMESTAMPTZ
+            );
+        """)
         
         # 分区缓存状态表（存储每个session的轮转状态）
         await conn.execute("""
@@ -3165,6 +3179,85 @@ async def get_all_gateway_config() -> dict:
     async with pool.acquire() as conn:
         rows = await conn.fetch("SELECT key, value FROM gateway_config")
         return {r['key']: r['value'] for r in rows}
+
+
+def _config_text_hash(value: str) -> str:
+    return hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()
+
+
+async def apply_system_prompt_cas(expected_hash: str, replacement: str,
+                                  reason: str = "", operator_name: str = "") -> dict:
+    """Replace the one active DB prompt only when it still matches the preview."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT value FROM gateway_config WHERE key='systemPrompt' FOR UPDATE")
+            current = str(row['value'] if row else "")
+            current_hash = _config_text_hash(current)
+            if current_hash != str(expected_hash or ""):
+                return {"status": "conflict", "current_hash": current_hash,
+                        "current_chars": len(current)}
+            replacement = str(replacement or "")
+            replacement_hash = _config_text_hash(replacement)
+            snapshot_id = await conn.fetchval("""
+                INSERT INTO system_prompt_snapshots
+                  (prompt_text,prompt_hash,replacement_hash,reason,operator_name,action)
+                VALUES($1,$2,$3,$4,$5,'migration') RETURNING id
+            """, current, current_hash, replacement_hash, reason, operator_name)
+            await conn.execute("""
+                INSERT INTO gateway_config(key,value) VALUES('systemPrompt',$1)
+                ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value
+            """, replacement)
+            return {"status": "ok", "snapshot_id": snapshot_id,
+                    "old_hash": current_hash, "new_hash": replacement_hash,
+                    "old_chars": len(current), "new_chars": len(replacement)}
+
+
+async def list_system_prompt_snapshots(limit: int = 20) -> list[dict]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT id,prompt_hash,replacement_hash,reason,operator_name,action,
+                   created_at,restored_at,length(prompt_text) AS prompt_chars
+            FROM system_prompt_snapshots ORDER BY id DESC LIMIT $1
+        """, max(1, min(int(limit), 100)))
+        return [dict(row) for row in rows]
+
+
+async def restore_system_prompt_snapshot_cas(snapshot_id: int, expected_current_hash: str,
+                                             reason: str = "", operator_name: str = "") -> dict:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            current_row = await conn.fetchrow(
+                "SELECT value FROM gateway_config WHERE key='systemPrompt' FOR UPDATE")
+            current = str(current_row['value'] if current_row else "")
+            current_hash = _config_text_hash(current)
+            if current_hash != str(expected_current_hash or ""):
+                return {"status": "conflict", "current_hash": current_hash,
+                        "current_chars": len(current)}
+            snapshot = await conn.fetchrow(
+                "SELECT * FROM system_prompt_snapshots WHERE id=$1 FOR UPDATE", int(snapshot_id))
+            if not snapshot:
+                return {"status": "missing_snapshot"}
+            restored = str(snapshot['prompt_text'] or "")
+            restored_hash = _config_text_hash(restored)
+            rollback_snapshot_id = await conn.fetchval("""
+                INSERT INTO system_prompt_snapshots
+                  (prompt_text,prompt_hash,replacement_hash,reason,operator_name,action)
+                VALUES($1,$2,$3,$4,$5,'rollback') RETURNING id
+            """, current, current_hash, restored_hash, reason, operator_name)
+            await conn.execute("""
+                INSERT INTO gateway_config(key,value) VALUES('systemPrompt',$1)
+                ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value
+            """, restored)
+            await conn.execute(
+                "UPDATE system_prompt_snapshots SET restored_at=NOW() WHERE id=$1", int(snapshot_id))
+            return {"status": "ok", "snapshot_id": int(snapshot_id),
+                    "rollback_snapshot_id": rollback_snapshot_id,
+                    "old_hash": current_hash, "new_hash": restored_hash,
+                    "old_chars": len(current), "new_chars": len(restored)}
 
 
 # ============================================================

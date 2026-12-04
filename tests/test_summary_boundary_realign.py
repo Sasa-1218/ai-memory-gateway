@@ -13,11 +13,13 @@ from fastapi import HTTPException
 def _load():
     tree = ast.parse((Path(__file__).resolve().parents[1] / "summary_boundary_realign.py").read_text(encoding="utf-8"))
     funcs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-    target = {"_parts", "_token", "_rounds", "_find_start", "preview", "confirm"}
+    target = {"_parts", "_token", "_state_token", "_rounds", "_find_start",
+              "preview", "confirm", "rollback_preview", "rollback"}
     assert {n.name for n in funcs} == target
     scope = {"hashlib": hashlib, "json": json, "HTTPException": HTTPException, "dt": dt}
     exec(compile(ast.fix_missing_locations(ast.Module(body=funcs, type_ignores=[])), "summary_boundary_realign.py", "exec"), scope)
     scope["CONFIRM_BOUNDARY"] = "确认摘要截止位置"
+    scope["CONFIRM_ROLLBACK"] = "确认回滚摘要边界"
     return scope
 
 
@@ -47,15 +49,21 @@ class _Connection:
             for i, id in enumerate([10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120])
         ]
         self.snapshots = []
+        self.snapshot_records = []
         self.updates = 0
 
     def transaction(self):
         return _Context(self)
 
     async def fetchrow(self, sql, *args):
-        if "historical_summaries" in sql:
+        if "INSERT INTO historical_summaries" in sql:
             self.snapshots.append(json.loads(args[2]))
-            return {"id": len(self.snapshots)}
+            record = {"id": len(self.snapshots), "session_id": args[0],
+                      "content": args[2], "created_at": dt.datetime.now(dt.timezone.utc)}
+            self.snapshot_records.append(record)
+            return {"id": record["id"]}
+        if "FROM historical_summaries" in sql:
+            return next((dict(x) for x in self.snapshot_records if x["id"] == args[0]), None)
         return dict(self.state)
 
     async def fetch(self, sql, *args):
@@ -65,8 +73,13 @@ class _Connection:
         if "INSERT INTO historical_summaries" in sql:
             self.snapshots.append(json.loads(args[2]))
         elif "UPDATE session_cache_state" in sql:
-            self.state["summary_checkpoint_user_id"] = args[1]
-            self.state["a_start_round"] = args[2]
+            if "summary=$2" in sql:
+                self.state["summary"] = args[1]
+                self.state["a_start_round"] = args[2]
+                self.state["summary_checkpoint_user_id"] = args[3]
+            else:
+                self.state["summary_checkpoint_user_id"] = args[1]
+                self.state["a_start_round"] = args[2]
             self.state["updated_at"] += dt.timedelta(seconds=1)
             self.updates += 1
         else:
@@ -109,10 +122,10 @@ class BoundaryRealignTests(unittest.IsolatedAsyncioTestCase):
     async def _preview(self):
         return await self.scope["preview"]("s")
 
-    async def _confirm(self, first_id=50, token=None, confirmation="确认摘要截止位置"):
+    async def _confirm(self, first_id=50, token=None, confirmation="确认摘要截止位置", **kwargs):
         if token is None:
             token = (await self._preview())["state_token"]
-        return await self.scope["confirm"]("s", first_id, token, confirmation)
+        return await self.scope["confirm"]("s", first_id, token, confirmation, **kwargs)
 
     async def test_preview_is_read_only_and_paginates(self):
         p = await self.scope["preview"]("s", limit=3)
@@ -135,6 +148,13 @@ class BoundaryRealignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.conn.snapshots[0]["a_start_round"], 999)
         self.assertEqual(self.conn.snapshots[0]["summary_checkpoint_user_id"], None)
         self.assertEqual(r["snapshot_id"], 1)
+
+    async def test_confirm_dry_run_makes_no_snapshot_or_update(self):
+        result = await self._confirm(dry_run=True, confirmation="")
+        self.assertEqual(result["status"], "dry_run")
+        self.assertFalse(result["writes_database"])
+        self.assertEqual(self.conn.updates, 0)
+        self.assertEqual(self.conn.snapshots, [])
 
     async def test_explicit_confirmation_required(self):
         with self.assertRaises(HTTPException) as cm:
@@ -256,6 +276,32 @@ class BoundaryRealignTests(unittest.IsolatedAsyncioTestCase):
         # Eight new turns become B; the existing eight are the next A block.
         grouped.extend([[{"role": "user", "_history_id": i}] for i in range(130, 210, 10)])
         self.assertEqual(len(grouped) - (4+8), 8)
+
+    async def test_rollback_dry_run_and_execute_restore_all_state(self):
+        original = dict(self.conn.state)
+        aligned = await self._confirm(first_id=50)
+        preview = await self.scope["rollback"](
+            "s", aligned["snapshot_id"], "", "", dry_run=True)
+        self.assertEqual(preview["target"]["a_start_round"], original["a_start_round"])
+        self.assertIsNone(preview["target"]["summary_checkpoint_user_id"])
+        before_writes = self.conn.updates
+        result = await self.scope["rollback"](
+            "s", aligned["snapshot_id"], preview["expected_current_state_token"],
+            "确认回滚摘要边界")
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(self.conn.state["a_start_round"], original["a_start_round"])
+        self.assertIsNone(self.conn.state["summary_checkpoint_user_id"])
+        self.assertEqual(self.conn.updates, before_writes + 1)
+
+    async def test_rollback_rejects_stale_state(self):
+        aligned = await self._confirm(first_id=50)
+        preview = await self.scope["rollback_preview"]("s", aligned["snapshot_id"])
+        self.conn.state["updated_at"] += dt.timedelta(seconds=1)
+        with self.assertRaises(HTTPException) as cm:
+            await self.scope["rollback"](
+                "s", aligned["snapshot_id"], preview["expected_current_state_token"],
+                "确认回滚摘要边界")
+        self.assertEqual(cm.exception.status_code, 409)
 
 
 if __name__ == "__main__":

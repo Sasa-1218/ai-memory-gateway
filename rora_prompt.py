@@ -1,4 +1,10 @@
-"""One-time, reversible strengthening of Rora's personality core."""
+"""Pure preview helpers for the explicitly triggered Rora prompt migration."""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import re
 
 PERSONALITY_CORE_VERSION = "rora-personality-core-2026-12-03-v1"
 PERSONALITY_CORE_MARKER = f"<!-- {PERSONALITY_CORE_VERSION} -->"
@@ -21,4 +27,104 @@ def strengthen_rora_prompt(existing: str) -> str:
     if PERSONALITY_CORE_MARKER in text:
         return text
     return PERSONALITY_CORE.strip() + ("\n\n" + text if text else "")
+
+
+def prompt_hash(text: str) -> str:
+    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+
+
+def rough_tokens(text: str) -> int:
+    """Display-only estimate; provider usage remains authoritative."""
+    return (len(str(text or "")) + 3) // 4
+
+
+def _terms(text: str) -> set[str]:
+    return {
+        token.lower() for token in re.findall(r"[A-Za-z_]{3,}|[\u4e00-\u9fff]{2,}", text or "")
+        if len(token.strip()) >= 2
+    }
+
+
+def _overlap(source: str, target: str) -> list[dict]:
+    target_terms = _terms(target)
+    rows = []
+    for paragraph in (p.strip() for p in source.split("\n\n") if p.strip()):
+        terms = _terms(paragraph)
+        shared = sorted(terms & target_terms)
+        if shared:
+            rows.append({
+                "source": paragraph,
+                "shared_terms": shared[:20],
+                "recommendation": "保留更具体、约束更清楚的一侧；相同原则只出现一次。",
+            })
+    return rows
+
+
+def _semantic_conflicts(existing: str) -> list[dict]:
+    checks = [
+        (
+            ("顺从", "服从", "无条件满足"),
+            "新增人格主轴要求保留自主判断，可能与无条件顺从类规则冲突。",
+            "保留人格主轴中的自主判断；删除或缩窄无条件顺从规则。",
+        ),
+        (
+            ("永远同意", "必须同意", "不得反对"),
+            "新增人格主轴允许不同意和表达立场。",
+            "保留允许表达真实立场的一侧。",
+        ),
+        (
+            ("不要主动", "只能被动", "等待指令"),
+            "新增人格主轴要求在失望、退开或节奏变化时主动修复。",
+            "保留主动修复规则，并把主动范围限制在关系沟通。",
+        ),
+    ]
+    rows = []
+    for needles, explanation, recommendation in checks:
+        hits = [needle for needle in needles if needle in existing]
+        if hits:
+            rows.append({
+                "matched": hits,
+                "explanation": explanation,
+                "recommendation": recommendation,
+            })
+    return rows
+
+
+def build_prompt_preview(existing: str, client_system: str = "") -> dict:
+    """Build a full, read-only preview. This function performs no I/O."""
+    current = str(existing or "")
+    merged = strengthen_rora_prompt(current)
+    diff = list(difflib.unified_diff(
+        current.splitlines(), merged.splitlines(),
+        fromfile="current gateway_config.systemPrompt",
+        tofile="preview merged gateway_config.systemPrompt",
+        lineterm="",
+    ))
+    return {
+        "version": PERSONALITY_CORE_VERSION,
+        "already_applied": PERSONALITY_CORE_MARKER in current,
+        "current_prompt": current,
+        "current_hash": prompt_hash(current),
+        "current_chars": len(current),
+        "current_estimated_tokens": rough_tokens(current),
+        "personality_core": PERSONALITY_CORE.strip(),
+        "personality_core_chars": len(PERSONALITY_CORE.strip()),
+        "merged_prompt": merged,
+        "merged_hash": prompt_hash(merged),
+        "merged_chars": len(merged),
+        "merged_estimated_tokens": rough_tokens(merged),
+        "estimated_token_delta": rough_tokens(merged) - rough_tokens(current),
+        "diff": diff,
+        "added_sections": [] if merged == current else [PERSONALITY_CORE.strip()],
+        "overlaps_with_current": _overlap(PERSONALITY_CORE, current),
+        "semantic_conflicts": _semantic_conflicts(current),
+        "overlaps_with_latest_client_system": _overlap(PERSONALITY_CORE, client_system),
+        "client_comparison_note": (
+            "只与网关最近捕获的客户端 System 文本比较；若客户端已经揉平世界书、"
+            "instruction 或 skill，来源不可再拆分。"
+        ),
+        "storage_target": "gateway_config.systemPrompt",
+        "single_gateway_persona_prompt": True,
+        "writes_database": False,
+    }
 

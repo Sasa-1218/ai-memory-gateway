@@ -1,6 +1,7 @@
 from context_diagnostics import (
     build_context_ledger,
     normalize_provider_usage,
+    stable_json_hash,
     summarize_client_request_fields,
 )
 
@@ -43,6 +44,14 @@ def test_context_diagnostics_do_not_mutate_provider_bound_body():
     incoming = summarize_client_request_fields(body)
     build_context_ledger(body, {"current_user_original_chars": 5}, incoming)
     assert repr(body) == before
+
+
+def test_stable_hash_links_equivalent_outbound_payloads():
+    left = [{"role": "system", "content": "Rora"}, {"role": "user", "content": "hi"}]
+    right = [{"content": "Rora", "role": "system"}, {"content": "hi", "role": "user"}]
+    assert stable_json_hash(left) == stable_json_hash(right)
+    right[-1]["content"] = "changed"
+    assert stable_json_hash(left) != stable_json_hash(right)
 
 
 def test_openrouter_cached_tokens_remain_a_prompt_token_subset():

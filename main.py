@@ -43,7 +43,7 @@ except Exception:
     jwt = None
     RSAAlgorithm = None
 
-from database import init_tables, close_pool, save_message, search_memories, save_memory, get_all_memories_count, get_recent_memories, get_recent_memories_detail, get_all_memories, get_pool, get_all_memories_detail, update_memory, delete_memory, delete_memories_batch, get_gateway_config, set_gateway_config, get_all_gateway_config, get_conversation_messages, get_partition_conversation_messages, get_recent_conversation_messages, get_last_conversation_message_time, get_push_metadata_since, get_session_cache_state, save_session_cache_state, delete_session_cache_state, save_token_usage, ensure_token_usage_table, get_conversations_paginated, delete_conversation, batch_delete_conversations, merge_sessions_to_target, list_all_session_cache_states, export_all_conversations, import_conversations, get_last_user_content, update_last_assistant_message, db_row_to_message, backfill_memory_embeddings, get_pending_memory_embedding_count, search_conversations, update_message_content, rename_session_id, get_fragments_by_date, get_fragments_by_date_range, create_event_memory, deactivate_memories, promote_to_core, merge_memories, check_duplicate_memory, update_memory_with_layer, get_layer_statistics, cleanup_old_fragments, revert_merge, save_shadow_push_decision, save_shadow_mind_state, get_shadow_mind_state, get_recent_drive_events, settle_shadow_mind_rules, get_shadow_mind_a2_events, get_shadow_mind_history, get_latest_normal_turn_message_ids, get_shadow_mind_event_source_messages, save_io_context_events, get_recent_io_context_events, list_experience_cards, get_experience_card, get_experience_card_source_messages, update_experience_card, get_experience_source_messages, begin_experience_generation_job, fail_experience_generation_job, complete_experience_generation_job, approve_experience_replacement, get_experience_generation_job, claim_experience_auto_batch, finish_experience_auto_batch, get_memories_by_ids_readonly, record_summary_attempt, record_summary_failure, mark_summary_alert_delivered, record_summary_success, get_summary_health_status, record_operational_health_failure, record_operational_health_success, mark_operational_health_alert_delivered, list_operational_health_status, get_latest_io_received_at, save_historical_summary, list_historical_summaries, delete_historical_summary
+from database import init_tables, close_pool, save_message, search_memories, save_memory, get_all_memories_count, get_recent_memories, get_recent_memories_detail, get_all_memories, get_pool, get_all_memories_detail, update_memory, delete_memory, delete_memories_batch, get_gateway_config, set_gateway_config, get_all_gateway_config, apply_system_prompt_cas, list_system_prompt_snapshots, restore_system_prompt_snapshot_cas, get_conversation_messages, get_partition_conversation_messages, get_recent_conversation_messages, get_last_conversation_message_time, get_push_metadata_since, get_session_cache_state, save_session_cache_state, delete_session_cache_state, save_token_usage, ensure_token_usage_table, get_conversations_paginated, delete_conversation, batch_delete_conversations, merge_sessions_to_target, list_all_session_cache_states, export_all_conversations, import_conversations, get_last_user_content, update_last_assistant_message, db_row_to_message, backfill_memory_embeddings, get_pending_memory_embedding_count, search_conversations, update_message_content, rename_session_id, get_fragments_by_date, get_fragments_by_date_range, create_event_memory, deactivate_memories, promote_to_core, merge_memories, check_duplicate_memory, update_memory_with_layer, get_layer_statistics, cleanup_old_fragments, revert_merge, save_shadow_push_decision, save_shadow_mind_state, get_shadow_mind_state, get_recent_drive_events, settle_shadow_mind_rules, get_shadow_mind_a2_events, get_shadow_mind_history, get_latest_normal_turn_message_ids, get_shadow_mind_event_source_messages, save_io_context_events, get_recent_io_context_events, list_experience_cards, get_experience_card, get_experience_card_source_messages, update_experience_card, get_experience_source_messages, begin_experience_generation_job, fail_experience_generation_job, complete_experience_generation_job, approve_experience_replacement, get_experience_generation_job, claim_experience_auto_batch, finish_experience_auto_batch, get_memories_by_ids_readonly, record_summary_attempt, record_summary_failure, mark_summary_alert_delivered, record_summary_success, get_summary_health_status, record_operational_health_failure, record_operational_health_success, mark_operational_health_alert_delivered, list_operational_health_status, get_latest_io_received_at, save_historical_summary, list_historical_summaries, delete_historical_summary
 import database as _db_module  # 用于 /api/settings 热更新 database.py 全局变量
 from experience_cards import (
     REVIEW_STATUSES,
@@ -71,6 +71,7 @@ from context_diagnostics import (
     content_text as diagnostic_content_text,
     messages_chars as diagnostic_messages_chars,
     normalize_provider_usage,
+    stable_json_hash,
     summarize_client_request_fields,
 )
 from continuity_memory import (
@@ -84,9 +85,7 @@ from calendar_content import (
     init_calendar_content_tables, list_letters, import_letters, import_quotes,
     list_daily_quote_assignments,
 )
-from rora_prompt import (
-    PERSONALITY_CORE_MARKER, PERSONALITY_CORE_VERSION, strengthen_rora_prompt,
-)
+from rora_prompt import build_prompt_preview
 
 # ============================================================
 # 配置项 —— 全部从环境变量读取，部署时在云平台面板里设置
@@ -578,20 +577,6 @@ async def lifespan(app: FastAPI):
             # 从数据库恢复面板配置（重启后保持Dashboard修改过的值）
             try:
                 db_cfg = await get_all_gateway_config()
-                # Preserve the full existing prompt, then add the personality core once.
-                # This migration is reversible and never replaces relationship/history facts.
-                _prompt_migration_key = "RORA_PERSONALITY_CORE_MIGRATION"
-                _current_prompt = str(db_cfg.get("systemPrompt") or _DEFAULT_SYSTEM_PROMPT or "").strip()
-                if (_current_prompt and PERSONALITY_CORE_MARKER not in _current_prompt
-                        and db_cfg.get(_prompt_migration_key) != PERSONALITY_CORE_VERSION):
-                    await set_gateway_config("RORA_SYSTEM_PROMPT_BACKUP_2026_12_03", _current_prompt)
-                    _strengthened_prompt = strengthen_rora_prompt(_current_prompt)
-                    await set_gateway_config("systemPrompt", _strengthened_prompt)
-                    await set_gateway_config(_prompt_migration_key, PERSONALITY_CORE_VERSION)
-                    db_cfg["systemPrompt"] = _strengthened_prompt
-                    db_cfg[_prompt_migration_key] = PERSONALITY_CORE_VERSION
-                    invalidate_system_prompt_cache()
-                    print("[rora-prompt] personality core applied with rollback backup", flush=True)
                 # Continuity v2: the intended product mode is automatic.
                 # Apply once for existing deployments, then respect any later manual changes.
                 _continuity_migration_key = "CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED"
@@ -1148,6 +1133,15 @@ def _capture_outbound_diagnostic(request: Request, body: dict, cache_diag: dict,
             body, cache_diag or {}, incoming_fields or {},
         ),
         "provider_usage": None,
+        "hash_chain": {
+            "gateway_db_system_hash": (cache_diag or {}).get("gateway_local_prompt_hash", ""),
+            "captured_client_system_hash": _last_client_system_capture.get("hash", ""),
+            "transmitted_client_system_hash": (cache_diag or {}).get("client_system_hash", ""),
+            "merged_base_prompt_hash": (cache_diag or {}).get("base_prompt_hash", ""),
+            "final_outbound_messages_hash": stable_json_hash(messages),
+            "final_outbound_layout_hash": stable_json_hash(rows),
+            "tools_schema_hash": stable_json_hash(body.get("tools") or []),
+        },
     }
     _outbound_diagnostic_history.append(item)
     if len(_outbound_diagnostic_history) > 12:
@@ -5512,6 +5506,18 @@ async def chat_completions(request: Request):
         )
         cache_diag["client_system_count"] = len(filtered_client_system)
         cache_diag["client_system_chars"] = diagnostic_messages_chars(filtered_client_system)
+        filtered_client_text = "\n\n".join(
+            _diagnostic_content_text(m.get("content")) for m in filtered_client_system
+            if _diagnostic_content_text(m.get("content"))
+        )
+        cache_diag["client_system_hash"] = _short_hash_text(filtered_client_text)
+        merged_base_prompt = (
+            (base_system_prompt + "\n\n" + filtered_client_text)
+            if base_system_prompt and filtered_client_text
+            else (base_system_prompt or filtered_client_text)
+        )
+        cache_diag["base_prompt_chars"] = len(merged_base_prompt or "")
+        cache_diag["base_prompt_hash"] = _short_hash_text(merged_base_prompt or "")
         messages = filtered_client_system + [m for m in messages if m.get("role") != "system"]
         memory_block = ""
         experience_text = ""
@@ -8125,6 +8131,25 @@ async def api_partition_boundary_confirm(request: Request):
         body.get("state_token"),
         body.get("confirmation"),
         body.get("preview_max_id"),
+        bool(body.get("dry_run", False)),
+        str(body.get("reason") or ""),
+        str(body.get("operator") or ""),
+    )
+
+
+@app.post("/api/partition/boundary/rollback")
+async def api_partition_boundary_rollback(request: Request):
+    """Dry-run or CAS-protected restoration of summary, cursor and checkpoint."""
+    from summary_boundary_realign import rollback
+    body = await request.json()
+    return await rollback(
+        str(body.get("session_id") or "").strip(),
+        int(body.get("snapshot_id") or 0),
+        str(body.get("expected_current_state_token") or ""),
+        str(body.get("confirmation") or ""),
+        bool(body.get("dry_run", False)),
+        str(body.get("reason") or ""),
+        str(body.get("operator") or ""),
     )
 
 
@@ -8142,6 +8167,15 @@ async def api_partition_status():
         "summary_count": len(state.get('summary_parts', [])),
         "summary_length": sum(len(p) for p in state.get('summary_parts', [])),
         "a_start_round": state.get('a_start_round', 0),
+        "summary_checkpoint_user_id": state.get('summary_checkpoint_user_id'),
+        "auto_rotation_paused": bool(
+            state.get('summary_parts') and state.get('summary_checkpoint_user_id') is None
+        ),
+        "pause_reason": (
+            "旧摘要边界尚未确认；聊天与原始消息保存继续，自动摘要轮转暂停"
+            if state.get('summary_parts') and state.get('summary_checkpoint_user_id') is None
+            else ""
+        ),
         "updated_at": state.get('updated_at').isoformat() if state.get('updated_at') else None,
     }
 
@@ -8694,17 +8728,43 @@ async def api_calendar_quotes(start: str, end: str):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.get("/api/system-prompt/personality-core")
-async def api_personality_core_status():
+@app.get("/api/system-prompt/personality-core/preview")
+async def api_personality_core_preview():
+    """Read-only full preview; never persists either prompt."""
     current = await get_gateway_config("systemPrompt", "")
-    backup = await get_gateway_config("RORA_SYSTEM_PROMPT_BACKUP_2026_12_03", "")
-    return {
-        "version": PERSONALITY_CORE_VERSION,
-        "applied": PERSONALITY_CORE_MARKER in str(current or ""),
-        "rollback_available": bool(backup),
-        "current_chars": len(str(current or "")),
-        "backup_chars": len(str(backup or "")),
-    }
+    preview = build_prompt_preview(current, _last_client_system_capture.get("content") or "")
+    preview["latest_client_system_hash"] = _last_client_system_capture.get("hash") or ""
+    preview["latest_client_system_chars"] = _last_client_system_capture.get("chars") or 0
+    return preview
+
+
+@app.get("/api/system-prompt/personality-core/snapshots")
+async def api_personality_core_snapshots(limit: int = 20):
+    return {"status": "ok", "items": await list_system_prompt_snapshots(limit)}
+
+
+@app.post("/api/system-prompt/personality-core/apply")
+async def api_personality_core_apply(request: Request):
+    body = await request.json()
+    if str(body.get("confirm") or "") != "确认应用人格主轴":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    current = await get_gateway_config("systemPrompt", "")
+    preview = build_prompt_preview(current, _last_client_system_capture.get("content") or "")
+    if str(body.get("expected_current_hash") or "") != preview["current_hash"]:
+        raise HTTPException(status_code=409, detail={"error": "preview_stale",
+                                                     "current_hash": preview["current_hash"]})
+    if str(body.get("expected_merged_hash") or "") != preview["merged_hash"]:
+        raise HTTPException(status_code=409, detail={"error": "merged_preview_mismatch",
+                                                     "merged_hash": preview["merged_hash"]})
+    result = await apply_system_prompt_cas(
+        preview["current_hash"], preview["merged_prompt"],
+        str(body.get("reason") or "人格主轴手动迁移"),
+        str(body.get("operator") or "dashboard"),
+    )
+    if result.get("status") != "ok":
+        raise HTTPException(status_code=409, detail=result)
+    invalidate_system_prompt_cache()
+    return result
 
 
 @app.post("/api/system-prompt/personality-core/rollback")
@@ -8712,13 +8772,19 @@ async def api_personality_core_rollback(request: Request):
     body = await request.json()
     if str(body.get("confirm") or "") != "确认恢复旧人设":
         raise HTTPException(status_code=400, detail="confirmation_required")
-    backup = await get_gateway_config("RORA_SYSTEM_PROMPT_BACKUP_2026_12_03", "")
-    if not backup:
-        raise HTTPException(status_code=404, detail="prompt_backup_not_found")
-    await set_gateway_config("systemPrompt", backup)
-    await set_gateway_config("RORA_PERSONALITY_CORE_MIGRATION", "rolled_back")
+    expected = str(body.get("expected_current_hash") or "")
+    if not expected:
+        raise HTTPException(status_code=400, detail="expected_current_hash_required")
+    result = await restore_system_prompt_snapshot_cas(
+        int(body.get("snapshot_id") or 0), expected,
+        str(body.get("reason") or "手动恢复人格 Prompt"),
+        str(body.get("operator") or "dashboard"),
+    )
+    if result.get("status") != "ok":
+        code = 404 if result.get("status") == "missing_snapshot" else 409
+        raise HTTPException(status_code=code, detail=result)
     invalidate_system_prompt_cache()
-    return {"status": "ok", "restored_chars": len(backup)}
+    return result
 
 
 @app.get("/api/settings")
