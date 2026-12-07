@@ -122,6 +122,32 @@ IMPORTANT_DATES_SEED = [
     },
 ]
 
+
+async def _seed_missing_important_dates(conn):
+    """Create bundled dates only when that event type does not already exist."""
+    for item in IMPORTANT_DATES_SEED:
+        await conn.execute(
+            """
+            INSERT INTO important_dates (
+                event_type, date_text, date_start, date_end,
+                event_year, name, importance, cooldown_bypass,
+                details, metadata, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, NOW())
+            ON CONFLICT (event_type) DO NOTHING
+            """,
+            item.get("event_type", ""),
+            item.get("date", ""),
+            item.get("date_start", ""),
+            item.get("date_end", ""),
+            item.get("year"),
+            item.get("name", ""),
+            item.get("importance", ""),
+            bool(item.get("cooldown_bypass", False)),
+            item.get("details", ""),
+            json.dumps(item, ensure_ascii=False),
+        )
+
 def _short_hash_text(text: str) -> str:
     if not text:
         return "empty"
@@ -490,39 +516,7 @@ async def init_tables():
                 END IF;
             END $$;
         """)
-        await conn.execute("DELETE FROM important_dates WHERE event_type = 'story_anniversary';")
-        for item in IMPORTANT_DATES_SEED:
-            await conn.execute(
-                """
-                INSERT INTO important_dates (
-                    event_type, date_text, date_start, date_end,
-                    event_year, name, importance, cooldown_bypass,
-                    details, metadata, updated_at
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, NOW())
-                ON CONFLICT (event_type) DO UPDATE SET
-                    date_text = EXCLUDED.date_text,
-                    date_start = EXCLUDED.date_start,
-                    date_end = EXCLUDED.date_end,
-                    event_year = EXCLUDED.event_year,
-                    name = EXCLUDED.name,
-                    importance = EXCLUDED.importance,
-                    cooldown_bypass = EXCLUDED.cooldown_bypass,
-                    details = EXCLUDED.details,
-                    metadata = EXCLUDED.metadata,
-                    updated_at = NOW()
-                """,
-                item.get("event_type", ""),
-                item.get("date", ""),
-                item.get("date_start", ""),
-                item.get("date_end", ""),
-                item.get("year"),
-                item.get("name", ""),
-                item.get("importance", ""),
-                bool(item.get("cooldown_bypass", False)),
-                item.get("details", ""),
-                json.dumps(item, ensure_ascii=False),
-            )
+        await _seed_missing_important_dates(conn)
 
         # 主动推送决策日志：只记录状态、数量和原因代码，不保存正文/prompt/密钥
         await conn.execute("""

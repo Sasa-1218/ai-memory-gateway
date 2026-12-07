@@ -4051,6 +4051,80 @@ function _applyContinuitySettingsState(settings) {
     if(sync) sync.textContent=s.DIARY_AUTO_SYNC_SUMMARY_ENABLED===false?'摘要日历自动写入：关闭':'摘要日历自动写入：开启';
     if(org) org.textContent=s.CONTINUITY_AUTO_ORGANIZE_ENABLED===false?'话题池 / 待办整理：关闭':'话题池 / 待办每日整理：开启';
 }
+
+function scrollContinuityCard(id) {
+    document.getElementById(id)?.scrollIntoView({behavior:'smooth', block:'start'});
+}
+
+function _continuityNumber(value) {
+    if(value===null||value===undefined||value==='') return '—';
+    const number=Number(value);
+    return Number.isFinite(number)?number.toLocaleString('zh-CN'):'—';
+}
+
+async function loadContinuityContextDashboard() {
+    const total=document.getElementById('continuityTokenTotal');
+    const bar=document.getElementById('continuityContextBar');
+    const legend=document.getElementById('continuityContextLegend');
+    const note=document.getElementById('continuityContextSourceNote');
+    const flow=document.getElementById('continuityContextHashFlow');
+    const usageBox=document.getElementById('continuityContextUsage');
+    if(!total||!bar||!legend||!note||!flow||!usageBox) return;
+    try {
+        const data=await continuityJson('/api/outbound-diagnostic');
+        const item=(data.items||[])[0];
+        if(!item) {
+            total.textContent=data.capture_enabled?'尚无记录':'诊断捕获未开启';
+            bar.innerHTML=''; legend.innerHTML=''; flow.textContent='';
+            note.textContent=data.capture_enabled?'发送一条聊天消息后，这里会显示真实上游结构。':'请在设置中明确开启“捕获最终上游结构”；这里不会用示例数据填充。';
+            usageBox.textContent='尚无 provider usage。';
+            return;
+        }
+        const ledger=item.context_ledger||{};
+        const categories=(ledger.categories||[]).filter(row=>Number(row.chars||0)>0);
+        const colors=['#c386a1','#a79ac2','#99b3a3','#d3b083','#9fb2c6','#c995af','#8da0ba','#b6a184'];
+        const charTotal=categories.reduce((sum,row)=>sum+Number(row.chars||0),0)||1;
+        bar.innerHTML=categories.map((row,index)=>
+            '<span style="width:'+Math.max(1,Number(row.chars||0)/charTotal*100).toFixed(2)+'%;background:'+colors[index%colors.length]+'" title="'+continuityEscape(row.label)+'"></span>'
+        ).join('');
+        legend.innerHTML=categories.map((row,index)=>
+            '<div class="continuity-context-row"><span><i class="continuity-context-dot" style="background:'+colors[index%colors.length]+'"></i>'+continuityEscape(row.label)+'</span><b>'+_continuityNumber(row.chars)+' 字</b></div>'
+        ).join('');
+        const usage=item.provider_usage||null;
+        const promptTokens=usage?.prompt_tokens;
+        total.innerHTML=promptTokens!==null&&promptTokens!==undefined
+            ? _continuityNumber(promptTokens)+' <span class="section-desc">prompt tokens</span>'
+            : '约 '+_continuityNumber(ledger.final_message_estimated_tokens||0)+' <span class="section-desc">估算 tokens</span>';
+        const source=item.incoming_system_segments||{};
+        note.textContent=source.classification==='flattened_source_not_separable'
+            ? '客户端已把多个来源揉进一个 role=system，来源不可再拆分。'
+            : source.classification==='partially_split_by_known_markers'
+                ? '只按已知标记拆出部分来源，其余仍不可细分。'
+                : '本次没有可分类的客户端 System；以下仍展示实际发送链路。';
+        const hashes=item.hash_chain||{};
+        flow.textContent=[
+            'gateway DB system  '+(hashes.gateway_db_system_hash||'[无]'),
+            'captured client    '+(hashes.captured_client_system_hash||'[无]'),
+            'transmitted client '+(hashes.transmitted_client_system_hash||'[无]'),
+            'merged base        '+(hashes.merged_base_prompt_hash||'[无]'),
+            '→ outbound messages '+(hashes.final_outbound_messages_hash||'[无]'),
+            '→ outbound layout   '+(hashes.final_outbound_layout_hash||'[无]'),
+        ].join('\n');
+        usageBox.textContent=usage
+            ? [
+                'prompt_tokens: '+_continuityNumber(usage.prompt_tokens),
+                'cache read: '+_continuityNumber(usage.cache_read_tokens??usage.cached_tokens),
+                'completion_tokens: '+_continuityNumber(usage.completion_tokens),
+                'total_tokens: '+_continuityNumber(usage.total_tokens),
+                '', usage.accounting_note||'保留 provider 原始口径。'
+              ].join('\n')
+            : 'provider 尚未返回 usage。\n\n'+(ledger.estimate_note||'页面估算不等于 provider Token。');
+    } catch(e) {
+        total.textContent='读取失败'; bar.innerHTML=''; legend.innerHTML='';
+        note.textContent='无法读取最近上游诊断：'+e.message;
+        flow.textContent=''; usageBox.textContent='';
+    }
+}
 async function saveContinuityQuickSettings() {
     const days=parseInt(document.getElementById('continuityQuickRecentDays')?.value||'2',10);
     const payload={
@@ -4093,7 +4167,7 @@ async function loadContinuity() {
         _renderTopicPool(topics.items||[]);
         _renderTodos(todos.items||[]);
         _applyContinuitySettingsState(settingsResp.settings||{});
-        await loadCalendarLayerContent(false);
+        await Promise.all([loadCalendarLayerContent(false),loadContinuityContextDashboard()]);
 
         const d=document.getElementById('diaryList');
         if(d) d.innerHTML=_continuityDiaryItems.map(x =>
@@ -4245,7 +4319,6 @@ const _SETTINGS_FIELDS = {
     bool: ['MEMORY_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'PUSH_TRIGGER_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'CONTINUITY_CONTEXT_ENABLED', 'CONTINUITY_INCLUDE_TOPICS', 'CONTINUITY_INCLUDE_TODOS', 'DIARY_AUTO_SYNC_SUMMARY_ENABLED', 'CONTINUITY_AUTO_ORGANIZE_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
-    text: ['systemPrompt'],
 };
 
 const _MODEL_COMBOS = ['DEFAULT_MODEL', 'MEMORY_MODEL', 'CACHE_SUMMARY_MODEL'];
@@ -4320,12 +4393,6 @@ async function loadSettings() {
             const el = document.getElementById('set-' + k);
             if (el) { el.value = s[k]; updateSliderVal(k); }
         });
-        // 长文本
-        const promptEl = document.getElementById('set-systemPrompt');
-        if (promptEl) {
-            promptEl.value = s.systemPrompt || '';
-            updatePromptCount();
-        }
         // REASONING_EFFORT 下拉
         const reEl = document.getElementById('set-REASONING_EFFORT');
         if (reEl) reEl.value = s.REASONING_EFFORT || '';
@@ -4478,6 +4545,107 @@ async function loadOutboundDiagnostic() {
     }
 }
 
+let _promptMigrationPreview=null;
+
+function _promptApiError(data,status) {
+    const detail=data?.detail??data?.error;
+    if(typeof detail==='string') return detail;
+    if(detail) return JSON.stringify(detail);
+    return 'HTTP '+status;
+}
+
+async function loadPromptMigrationPreview() {
+    const status=document.getElementById('promptSafetyStatus');
+    const panel=document.getElementById('promptPreviewPanel');
+    status.textContent='正在读取只读预览…';
+    try {
+        const resp=await fetch('/api/system-prompt/personality-core/preview',{cache:'no-store'});
+        const data=await resp.json();
+        if(!resp.ok) throw new Error(_promptApiError(data,resp.status));
+        _promptMigrationPreview=data;
+        panel.style.display='block';
+        document.getElementById('promptCurrentText').textContent=data.current_prompt||'';
+        document.getElementById('promptMergedText').textContent=data.merged_prompt||'';
+        const risks=[];
+        if((data.semantic_conflicts||[]).length) risks.push('语义冲突：\n'+JSON.stringify(data.semantic_conflicts,null,2));
+        if((data.overlaps_with_current||[]).length) risks.push('与现有 Prompt 重叠：\n'+JSON.stringify(data.overlaps_with_current,null,2));
+        if((data.overlaps_with_latest_client_system||[]).length) risks.push('与最近客户端 System 重叠：\n'+JSON.stringify(data.overlaps_with_latest_client_system,null,2));
+        document.getElementById('promptPreviewDiff').textContent=(data.diff||[]).join('\n')+(risks.length?'\n\n'+risks.join('\n\n'):'');
+        document.getElementById('promptPreviewStats').textContent=
+            '当前 '+_continuityNumber(data.current_chars)+' 字 / 约 '+_continuityNumber(data.current_estimated_tokens)+' tokens；合并后 '+
+            _continuityNumber(data.merged_chars)+' 字 / 约 '+_continuityNumber(data.merged_estimated_tokens)+' tokens；唯一存储目标：'+(data.storage_target||'gateway_config.systemPrompt');
+        document.getElementById('promptApplyButton').disabled=!!data.already_applied;
+        status.textContent=data.already_applied?'人格主轴已经存在；未执行写入。':'预览已读取；未执行写入。请完整审阅后再决定。';
+    } catch(e) {
+        _promptMigrationPreview=null;
+        status.textContent='预览读取失败：'+e.message;
+    }
+}
+
+async function applyPromptMigration() {
+    const status=document.getElementById('promptSafetyStatus');
+    if(!_promptMigrationPreview){ status.textContent='请先读取完整预览。'; return; }
+    const confirmText=document.getElementById('promptApplyConfirm').value.trim();
+    if(confirmText!=='确认应用人格主轴'){ status.textContent='确认词不正确，未写入。'; return; }
+    const payload={
+        confirm:confirmText,
+        expected_current_hash:_promptMigrationPreview.current_hash,
+        expected_merged_hash:_promptMigrationPreview.merged_hash,
+        reason:document.getElementById('promptApplyReason').value.trim(),
+        operator:document.getElementById('promptApplyOperator').value.trim(),
+    };
+    status.textContent='正在按 CAS 创建快照并应用…';
+    try {
+        const resp=await fetch('/api/system-prompt/personality-core/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        const data=await resp.json();
+        if(!resp.ok) throw new Error(_promptApiError(data,resp.status));
+        document.getElementById('promptApplyConfirm').value='';
+        status.textContent='应用完成；旧 Prompt 快照 #'+data.snapshot_id+' 已保存。';
+        await Promise.all([loadPromptMigrationPreview(),loadPromptSnapshots()]);
+    } catch(e) { status.textContent='应用被拒绝：'+e.message+'。未覆盖当前 Prompt。'; }
+}
+
+function preparePromptRollback(snapshotId) {
+    document.getElementById('promptRollbackSnapshotId').value=String(snapshotId);
+    document.getElementById('promptRollbackConfirm').focus();
+}
+
+async function loadPromptSnapshots() {
+    const panel=document.getElementById('promptSnapshotsPanel');
+    const list=document.getElementById('promptSnapshotList');
+    panel.style.display='block'; list.textContent='正在读取快照…';
+    try {
+        const resp=await fetch('/api/system-prompt/personality-core/snapshots?limit=20',{cache:'no-store'});
+        const data=await resp.json();
+        if(!resp.ok) throw new Error(_promptApiError(data,resp.status));
+        list.innerHTML=(data.items||[]).map(item=>
+            '<div class="summary-todo-card"><strong>#'+Number(item.id)+' · '+continuityEscape(item.action||'migration')+'</strong> · '+_continuityNumber(item.prompt_chars)+' 字'+
+            '<div class="summary-meta">'+continuityEscape(item.created_at||'')+' · '+continuityEscape(item.reason||'无原因')+' · '+continuityEscape(item.operator_name||'未知操作者')+'</div>'+
+            '<button class="btn btn-sm btn-secondary" type="button" onclick="preparePromptRollback('+Number(item.id)+')">选择此快照</button></div>'
+        ).join('')||'<p class="section-desc">还没有 Prompt 快照。</p>';
+    } catch(e) { list.textContent='快照读取失败：'+e.message; }
+}
+
+async function rollbackPromptSnapshot() {
+    const status=document.getElementById('promptSafetyStatus');
+    const snapshotId=Number(document.getElementById('promptRollbackSnapshotId').value||0);
+    const confirmText=document.getElementById('promptRollbackConfirm').value.trim();
+    if(!snapshotId){ status.textContent='请先选择快照。'; return; }
+    if(confirmText!=='确认恢复旧人设'){ status.textContent='回滚确认词不正确，未写入。'; return; }
+    if(!_promptMigrationPreview) await loadPromptMigrationPreview();
+    if(!_promptMigrationPreview){ status.textContent='无法取得当前 hash，回滚已停止。'; return; }
+    const payload={snapshot_id:snapshotId,confirm:confirmText,expected_current_hash:_promptMigrationPreview.current_hash,reason:'Dashboard 手动恢复 Prompt',operator:'dashboard'};
+    status.textContent='正在校验当前 hash 并创建回滚安全快照…';
+    try {
+        const resp=await fetch('/api/system-prompt/personality-core/rollback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        const data=await resp.json();
+        if(!resp.ok) throw new Error(_promptApiError(data,resp.status));
+        document.getElementById('promptRollbackConfirm').value='';
+        status.textContent='已恢复快照 #'+snapshotId+'；回滚前状态也已另存。';
+        await Promise.all([loadPromptMigrationPreview(),loadPromptSnapshots()]);
+    } catch(e) { status.textContent='回滚被拒绝：'+e.message+'。当前 Prompt 未被覆盖。'; }
+}
+
 
 async function saveSettings() {
     const btn = document.getElementById('save-settings-btn');
@@ -4513,9 +4681,6 @@ async function saveSettings() {
         const el = document.getElementById('set-' + k);
         if (el) payload[k] = parseFloat(el.value) || 0;
     });
-    const promptEl = document.getElementById('set-systemPrompt');
-    if (promptEl) payload.systemPrompt = promptEl.value;
-
     try {
         const resp = await fetch('/api/settings', {
             method: 'PUT',

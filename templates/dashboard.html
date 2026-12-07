@@ -252,34 +252,37 @@
             <!-- 记忆提取预览 Section -->
             <section id="section-continuity" class="section">
                 <style>
-                    .summary-wrap{background:radial-gradient(circle at top left,#fbe7ff 0,#fdf5ff 30%,#ffeef7 70%,#fdf9ff 100%);border:1px solid rgba(210,185,245,.65);border-radius:22px;padding:14px;box-shadow:0 10px 30px rgba(90,60,140,.09)}
+                    .summary-wrap{--continuity-ink:#664650;--continuity-muted:#9b7b85;--continuity-accent:#bd7190;--continuity-line:#ead9df;--continuity-soft:#f8e9ef;color:var(--continuity-ink);background:linear-gradient(145deg,#fff 0,#fbf4f7 52%,#f7eff4 100%);border:1px solid var(--continuity-line);border-radius:26px;padding:20px;box-shadow:0 16px 40px rgba(113,67,82,.09)}
                     .summary-topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
-                    .summary-topbar h2{margin:0;font-size:20px;color:#4d3a7f}
-                    .summary-topbar p{margin:4px 0 0;font-size:12px;color:#7c6c9a}
+                    .summary-topbar h2{margin:3px 0 0;font:600 28px/1.15 "Cormorant Garamond","Songti SC",serif;color:var(--continuity-ink)}
+                    .summary-topbar p{margin:5px 0 0;font-size:12px;color:var(--continuity-muted)}
+                    .summary-eyebrow{font-size:11px;color:var(--continuity-accent);letter-spacing:.12em}
                     .summary-settings{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-                    .calendar-layer-tabs{display:flex;gap:5px;flex-wrap:wrap;margin:0 0 12px}
-                    .calendar-layer-btn{border:1px solid rgba(210,185,245,.8);border-radius:999px;padding:6px 12px;background:rgba(255,255,255,.76);color:#6d579d;cursor:pointer;font-weight:650}
-                    .calendar-layer-btn.active{background:linear-gradient(135deg,#b49dff,#f2a7d8);border-color:transparent;color:#fff;box-shadow:0 2px 7px rgba(120,80,180,.25)}
-                    .summary-status{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:999px;background:rgba(255,255,255,.78);border:1px solid rgba(210,185,245,.7);font-size:12px;color:#5b477e}
+                    .calendar-layer-tabs{display:flex;gap:6px;background:var(--continuity-soft);padding:5px;border-radius:16px;margin:0 0 14px}
+                    .calendar-layer-btn{flex:1;border:0;border-radius:12px;padding:9px 10px;background:transparent;color:var(--continuity-muted);cursor:pointer;font-weight:650}
+                    .calendar-layer-btn.active{background:#fff;color:var(--continuity-ink);box-shadow:0 5px 16px rgba(96,55,70,.09)}
+                    .summary-status{display:inline-flex;align-items:center;gap:6px;padding:7px 10px;border-radius:999px;background:rgba(255,255,255,.82);border:1px solid var(--continuity-line);font-size:11px;color:var(--continuity-ink)}
                     .summary-status-dot{width:8px;height:8px;border-radius:50%;background:#8fbe9b}
-                    .summary-main{display:grid;grid-template-columns:minmax(0,2.25fr) minmax(260px,1fr);gap:12px;align-items:stretch}
-                    .summary-card{background:rgba(255,255,255,.88);border:1px solid rgba(210,185,245,.55);border-radius:18px;box-shadow:0 8px 24px rgba(90,60,140,.08);padding:12px}
+                    .continuity-product-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,.65fr);gap:16px;align-items:start}
+                    .continuity-side-stack{display:grid;gap:16px}
+                    .summary-main{display:grid;grid-template-columns:1fr;gap:14px;align-items:stretch}
+                    .summary-card{background:rgba(255,255,255,.92);border:1px solid var(--continuity-line);border-radius:20px;box-shadow:0 10px 28px rgba(113,67,82,.07);padding:16px}
                     .summary-calendar-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
                     .summary-year-nav{display:flex;align-items:center;gap:6px}
-                    .summary-year{font-size:15px;font-weight:700;color:#4d3a7f;min-width:74px;text-align:center}
+                    .summary-year{font:600 20px "Cormorant Garamond","Songti SC",serif;color:var(--continuity-ink);min-width:78px;text-align:center}
                     .summary-months{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
                     .summary-month-btn{border:0;border-radius:999px;padding:4px 8px;background:#f4ecff;color:#6d579d;font-size:11px;cursor:pointer}
                     .summary-month-btn.active{background:linear-gradient(135deg,#b49dff,#f2a7d8);color:white;box-shadow:0 2px 6px rgba(120,80,180,.22)}
                     .summary-weekdays,.summary-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
                     .summary-weekdays div{text-align:center;font-size:11px;color:#aa96d8;font-weight:650;padding:3px 0}
-                    .summary-day{min-height:70px;border-radius:12px;padding:6px;background:radial-gradient(circle at top left,#fff7ff 0,#fff 45%);border:1px solid transparent;cursor:pointer;text-align:left;color:#4d3a7f;overflow:hidden}
-                    .summary-day:hover{background:linear-gradient(135deg,#f7ecff,#ffeaf7);border-color:#d7c3ff;transform:translateY(-1px)}
+                    .summary-day{min-height:76px;border-radius:14px;padding:7px;background:#fcfafb;border:1px solid transparent;cursor:pointer;text-align:left;color:var(--continuity-ink);overflow:hidden;transition:.15s}
+                    .summary-day:hover{background:#fff;border-color:#e5b9cb;transform:translateY(-1px)}
                     .summary-day.is-other{opacity:.28}
-                    .summary-day.is-selected{border-color:#a375ff;box-shadow:0 0 0 1px #a375ff inset,0 3px 10px rgba(120,80,190,.18)}
+                    .summary-day.is-selected{background:linear-gradient(145deg,#f2cfde,#f7e7ed);border-color:#e5b9cb;box-shadow:0 3px 10px rgba(113,67,82,.12)}
                     .summary-day.is-today .summary-day-number{background:#fff0f7;border-color:#f2a7d8}
                     .summary-day-number{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;border-radius:999px;font-weight:700;font-size:12px;border:1px solid transparent}
                     .summary-day-tags{display:flex;flex-direction:column;gap:3px;margin-top:4px}
-                    .summary-day-tag{font-size:9px;line-height:1.35;border-radius:999px;padding:1px 5px;background:#eee1ff;color:#5d4a92;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+                    .summary-day-tag{font-size:9px;line-height:1.35;border-radius:7px;padding:2px 5px;background:#f1dde6;color:#875c6b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
                     .summary-day-tag.range{background:#ffe7cf;color:#9c5a24}
                     .summary-detail-title{font-size:16px;font-weight:700;color:#3f2b70;margin-bottom:4px}
                     .summary-detail-sub{font-size:12px;color:#8a79af;margin-bottom:9px}
@@ -287,17 +290,31 @@
                     .summary-entry-title{font-weight:700;color:#5b477e;font-size:13px}
                     .summary-entry-text{white-space:pre-wrap;font-size:13px;line-height:1.6;color:#3c305c;margin-top:5px}
                     .summary-empty{color:#aa96c6;font-size:12px;padding:12px 4px}
-                    .summary-below{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
                     .summary-panel-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
-                    .summary-panel-title h3{margin:0;font-size:15px;color:#4d3a7f}
+                    .summary-panel-title h3{margin:0;font-size:17px;color:var(--continuity-ink)}
                     .summary-panel-title small{color:#8a79af}
-                    .summary-topic-card,.summary-todo-card{padding:9px 10px;border-radius:12px;background:#fffafd;border:1px solid #eadbff;margin-top:7px}
-                    .summary-topic-card strong,.summary-todo-card strong{color:#4d3a7f}
+                    .summary-topic-card,.summary-todo-card{padding:11px 12px;border-radius:14px;background:#fffafd;border:1px solid var(--continuity-line);margin-top:9px}
+                    .summary-topic-card{border-left:3px solid var(--continuity-accent)}
+                    .summary-topic-card strong,.summary-todo-card strong{color:var(--continuity-ink)}
                     .summary-meta{font-size:11px;color:#8a79af;margin-top:5px}
-                    .summary-advanced{margin-top:12px}
+                    .continuity-context{grid-column:1/-1;margin-top:16px}
+                    .continuity-context-top{display:flex;align-items:flex-start;justify-content:space-between;gap:18px}
+                    .continuity-token-total{font-size:22px;font-weight:700;text-align:right}
+                    .continuity-context-bar{height:12px;background:#eee9ec;border-radius:999px;overflow:hidden;display:flex;margin:15px 0}
+                    .continuity-context-bar span{display:block;min-width:2px}
+                    .continuity-context-legend{display:grid;grid-template-columns:repeat(3,minmax(150px,1fr));gap:6px 16px}
+                    .continuity-context-row{display:flex;justify-content:space-between;gap:12px;font-size:12px;padding:4px 0}
+                    .continuity-context-dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}
+                    .continuity-context-diag{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
+                    .continuity-context-box{border:1px solid var(--continuity-line);border-radius:16px;padding:14px;background:#fdfbfc;min-width:0}
+                    .continuity-context-box h3{font-size:14px;margin:0 0 8px}
+                    .continuity-context-flow{font:11px/1.75 ui-monospace,SFMono-Regular,Menlo,monospace;color:#755966;overflow-wrap:anywhere;white-space:pre-wrap}
+                    .continuity-context-note{padding:9px 10px;border-radius:11px;background:#fff5e8;color:#89683f;font-size:11px;margin-bottom:8px}
+                    .continuity-mobile-nav{display:none}
+                    .summary-advanced{grid-column:1/-1;margin-top:16px}
                     .summary-advanced summary{cursor:pointer;color:#6d579d;font-weight:700}
-                    @media(max-width:900px){.summary-main,.summary-below{grid-template-columns:1fr}.summary-day{min-height:62px}}
-                    @media(max-width:640px){.summary-wrap{padding:10px}.summary-months{justify-content:flex-start}.summary-day{min-height:54px;padding:4px}.summary-day-tag{display:none}.summary-weekdays,.summary-calendar-grid{gap:3px}}
+                    @media(max-width:1050px){.continuity-product-grid{grid-template-columns:1fr}.continuity-context{grid-column:auto}}
+                    @media(max-width:700px){.summary-wrap{padding:12px;border-radius:20px}.summary-topbar h2{font-size:24px}.summary-settings{display:grid;grid-template-columns:1fr 1fr;align-items:stretch;width:100%}.summary-status{min-width:0}.summary-settings label.summary-status,.summary-settings>.btn{grid-column:1/-1}.summary-settings>.btn{width:100%}.summary-day{min-height:58px;padding:4px}.summary-day-tag{display:none}.summary-weekdays,.summary-calendar-grid{gap:3px}.summary-months{max-height:52px;overflow:auto}.continuity-context-top{display:block}.continuity-token-total{text-align:left;margin-top:8px}.continuity-context-legend{grid-template-columns:1fr 1fr}.continuity-context-diag{grid-template-columns:1fr}.continuity-mobile-nav{display:flex;position:sticky;bottom:10px;z-index:4;background:#fff;border:1px solid var(--continuity-line);border-radius:17px;justify-content:space-around;padding:9px;box-shadow:0 12px 30px rgba(113,67,82,.14);margin-top:14px}.continuity-mobile-nav button{border:0;background:transparent;color:var(--continuity-ink);font-size:11px}}
                 </style>
 
                 <div class="section-header">
@@ -308,7 +325,8 @@
                 <div class="summary-wrap">
                     <div class="summary-topbar">
                         <div>
-                            <h2>摘要日历 ✨🌙</h2>
+                            <div class="summary-eyebrow">RORA · MEMORY GARDEN</div>
+                            <h2>连续摘要与时光日历</h2>
                             <p>最近摘要自动流转；旧日期一直保留，需要时再翻回去看。</p>
                         </div>
                         <div class="summary-settings">
@@ -329,7 +347,8 @@
                         <button id="calendarLayerQuotes" class="calendar-layer-btn" type="button" onclick="selectCalendarLayer('quotes')">每天一句话</button>
                     </div>
 
-                    <div class="summary-main">
+                    <div class="continuity-product-grid">
+                    <div class="summary-main" id="continuityCalendarCard">
                         <div class="summary-card">
                             <div class="summary-calendar-head">
                                 <div class="summary-year-nav">
@@ -350,7 +369,7 @@
                         </aside>
                     </div>
 
-                    <div class="summary-below">
+                    <aside class="continuity-side-stack" id="continuityProgressCard">
                         <div class="summary-card">
                             <div class="summary-panel-title"><h3>话题池</h3><small>由信息卡实现 · AI 自动更新</small></div>
                             <p class="section-desc">昨天最后确定的是把“话题池 / 持续进展”合并进同一套信息卡：同一件事只更新一张卡，不再另造重复体系。</p>
@@ -361,7 +380,21 @@
                             <p class="section-desc">只保留以后真的还要继续处理的事项。完成、取消、变更后更新状态，不让旧摘要里的待办永远挂着。</p>
                             <div id="todoList"></div>
                         </div>
+                    </aside>
                     </div>
+
+                    <article class="summary-card continuity-context" id="continuityContextCard">
+                        <div class="continuity-context-top">
+                            <div><div class="summary-panel-title"><h3>本轮上下文 / 记忆详情</h3></div><p class="section-desc">读取最近一次真正送往上游的结构；捕获到不等于已经发送。没有记录时不会用示例数字代替。</p></div>
+                            <div id="continuityTokenTotal" class="continuity-token-total">尚无记录</div>
+                        </div>
+                        <div id="continuityContextBar" class="continuity-context-bar" aria-label="上下文组成"></div>
+                        <div id="continuityContextLegend" class="continuity-context-legend"></div>
+                        <div class="continuity-context-diag">
+                            <div class="continuity-context-box"><h3>来源与 Hash 链</h3><div id="continuityContextSourceNote" class="continuity-context-note">正在读取最近诊断。</div><div id="continuityContextHashFlow" class="continuity-context-flow"></div></div>
+                            <div class="continuity-context-box"><h3>Provider usage</h3><div id="continuityContextUsage" class="continuity-context-flow"></div></div>
+                        </div>
+                    </article>
 
                     <details class="summary-card summary-advanced">
                         <summary>校对与修复工具（平时不用）</summary>
@@ -386,6 +419,7 @@
                             </div>
                         </details>
                     </details>
+                    <nav class="continuity-mobile-nav" aria-label="连续摘要页面快捷导航"><button type="button" onclick="scrollContinuityCard('continuityCalendarCard')">日历</button><button type="button" onclick="scrollContinuityCard('continuityProgressCard')">进展</button><button type="button" onclick="scrollContinuityCard('continuityContextCard')">本轮详情</button></nav>
                 </div>
             </section>
 
@@ -1433,12 +1467,31 @@
                     </div>
                 </div>
                 
-                <!-- System Prompt -->
-                <div class="card settings-card">
-                    <h3 class="settings-group-title">System Prompt</h3>
-                    <div class="settings-field">
-                        <textarea id="set-systemPrompt" class="textarea" rows="12" placeholder="留空则使用 system_prompt.txt 的默认内容"></textarea>
-                        <small class="form-hint" id="prompt-char-count"></small>
+                <!-- System Prompt：唯一真源 + 显式预览/CAS/快照/回滚 -->
+                <div class="card settings-card" id="promptSafetyCard">
+                    <h3 class="settings-group-title">System Prompt（受保护）</h3>
+                    <p class="section-desc"><code>gateway_config.systemPrompt</code> 是唯一正式来源。这里不会随“保存设置”直接覆盖 Prompt；应用人格主轴必须先读取完整预览，再通过 hash/CAS 与快照保护显式执行。</p>
+                    <div class="toolbar" style="flex-wrap:wrap;">
+                        <button class="btn btn-secondary" type="button" onclick="loadPromptMigrationPreview()">1. 读取完整预览</button>
+                        <button class="btn btn-secondary" type="button" onclick="loadPromptSnapshots()">查看快照</button>
+                        <span id="promptSafetyStatus" class="form-hint">尚未读取；未进行任何写入。</span>
+                    </div>
+                    <div id="promptPreviewPanel" style="display:none;margin-top:12px;">
+                        <div id="promptPreviewStats" class="export-stats"></div>
+                        <details style="margin-top:10px;"><summary>当前正式 Prompt 全文</summary><pre id="promptCurrentText" style="white-space:pre-wrap;max-height:320px;overflow:auto;"></pre></details>
+                        <details style="margin-top:10px;"><summary>合并后完整预览</summary><pre id="promptMergedText" style="white-space:pre-wrap;max-height:420px;overflow:auto;"></pre></details>
+                        <details style="margin-top:10px;"><summary>逐行 diff 与风险提示</summary><pre id="promptPreviewDiff" style="white-space:pre-wrap;max-height:360px;overflow:auto;"></pre></details>
+                        <div class="settings-field" style="margin-top:12px;"><label>执行原因</label><input id="promptApplyReason" class="input" value="人格主轴手动迁移"></div>
+                        <div class="settings-field"><label>操作者</label><input id="promptApplyOperator" class="input" value="dashboard"></div>
+                        <div class="settings-field"><label>输入「确认应用人格主轴」</label><input id="promptApplyConfirm" class="input" autocomplete="off"></div>
+                        <button id="promptApplyButton" class="btn btn-primary" type="button" onclick="applyPromptMigration()" disabled>2. 创建快照并按 CAS 应用</button>
+                    </div>
+                    <div id="promptSnapshotsPanel" style="display:none;margin-top:14px;">
+                        <h4>Prompt 快照与回滚</h4>
+                        <div id="promptSnapshotList"></div>
+                        <div class="settings-field"><label>待恢复快照 ID</label><input id="promptRollbackSnapshotId" type="number" min="1" class="input" readonly></div>
+                        <div class="settings-field"><label>输入「确认恢复旧人设」</label><input id="promptRollbackConfirm" class="input" autocomplete="off"></div>
+                        <button class="btn btn-danger" type="button" onclick="rollbackPromptSnapshot()">创建安全快照并回滚</button>
                     </div>
                 </div>
 
@@ -1599,7 +1652,7 @@
         </main>
     </div>
 
-    <script src="/static/js/dashboard.js?v=3.33-summary-read"></script>
+    <script src="/static/js/dashboard.js?v=3.34-product-dashboard"></script>
     <script src="/static/js/legacy-boundary.js?v=2"></script>
     <script src="/static/js/memory-bulk-restore.js?v=1"></script>
 </body>

@@ -2,7 +2,7 @@ import ast
 import hashlib
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import database
 from rora_prompt import build_prompt_preview, prompt_hash
@@ -114,6 +114,24 @@ class RoraPromptMigrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["status"], "conflict")
             self.assertEqual(conn.prompt, "changed")
             self.assertEqual(conn.snapshots, [])
+
+    async def test_generic_settings_cannot_bypass_prompt_cas_flow(self):
+        import main
+
+        class _Request:
+            async def json(self):
+                return {"systemPrompt": "unsafe direct replacement"}
+
+        writer = AsyncMock()
+        with patch.object(main, "set_gateway_config", writer):
+            with self.assertRaises(main.HTTPException) as raised:
+                await main.save_settings(_Request())
+        self.assertEqual(raised.exception.status_code, 400)
+        self.assertEqual(
+            raised.exception.detail,
+            "system_prompt_requires_preview_cas_snapshot_flow",
+        )
+        writer.assert_not_awaited()
 
 
 if __name__ == "__main__":

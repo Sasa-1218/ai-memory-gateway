@@ -559,6 +559,33 @@ def invalidate_system_prompt_cache():
 # 应用生命周期管理
 # ============================================================
 
+async def _initialize_missing_continuity_defaults(db_cfg: dict) -> list[str]:
+    """Apply the continuity v2 product defaults without replacing existing values."""
+    migration_key = "CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED"
+    if str(db_cfg.get(migration_key) or "").lower() == "true":
+        return []
+
+    defaults = {
+        "CONTINUITY_CONTEXT_ENABLED": "true",
+        "DIARY_AUTO_SYNC_SUMMARY_ENABLED": "true",
+        "CONTINUITY_AUTO_ORGANIZE_ENABLED": "true",
+        "CONTINUITY_INCLUDE_TOPICS": "true",
+        "CONTINUITY_INCLUDE_TODOS": "true",
+        "CONTINUITY_AUTO_POLL_MINUTES": "1440",
+        "CONTINUITY_RECENT_DAYS": "2",
+    }
+    initialized = []
+    for key, value in defaults.items():
+        if key in db_cfg:
+            continue
+        await set_gateway_config(key, value)
+        db_cfg[key] = value
+        initialized.append(key)
+    await set_gateway_config(migration_key, "true")
+    db_cfg[migration_key] = "true"
+    return initialized
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用启动时初始化数据库，关闭时断开连接"""
@@ -579,24 +606,13 @@ async def lifespan(app: FastAPI):
                 db_cfg = await get_all_gateway_config()
                 # Continuity v2: the intended product mode is automatic.
                 # Apply once for existing deployments, then respect any later manual changes.
-                _continuity_migration_key = "CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED"
-                if str(db_cfg.get(_continuity_migration_key) or "").lower() != "true":
-                    _continuity_defaults = {
-                        "CONTINUITY_CONTEXT_ENABLED": "true",
-                        "DIARY_AUTO_SYNC_SUMMARY_ENABLED": "true",
-                        "CONTINUITY_AUTO_ORGANIZE_ENABLED": "true",
-                        "CONTINUITY_INCLUDE_TOPICS": "true",
-                        "CONTINUITY_INCLUDE_TODOS": "true",
-                        "CONTINUITY_AUTO_POLL_MINUTES": "1440",
-                    }
-                    if not db_cfg.get("CONTINUITY_RECENT_DAYS"):
-                        _continuity_defaults["CONTINUITY_RECENT_DAYS"] = "2"
-                    for _key, _value in _continuity_defaults.items():
-                        await set_gateway_config(_key, _value)
-                        db_cfg[_key] = _value
-                    await set_gateway_config(_continuity_migration_key, "true")
-                    db_cfg[_continuity_migration_key] = "true"
-                    print("[continuity] applied automatic summary/topic/todo defaults once", flush=True)
+                _continuity_initialized = await _initialize_missing_continuity_defaults(db_cfg)
+                if _continuity_initialized:
+                    print(
+                        "[continuity] initialized missing automatic summary/topic/todo defaults: "
+                        + ", ".join(_continuity_initialized),
+                        flush=True,
+                    )
                 if db_cfg:
                     _RESTORE_MAIN = {
                         "API_BASE_URL": str, "API_KEY": str, "DEFAULT_MODEL": str,
@@ -8932,6 +8948,11 @@ async def save_settings(request: Request):
     """保存高级设置（写入数据库 + 热更新运行时变量，立即生效无需重启）"""
     try:
         data = await request.json()
+        if "systemPrompt" in data:
+            raise HTTPException(
+                status_code=400,
+                detail="system_prompt_requires_preview_cas_snapshot_flow",
+            )
         updated = []
         skipped = []
 
@@ -9043,14 +9064,6 @@ async def save_settings(request: Request):
                     updated.append(key)
                     continue
 
-            # --- systemPrompt 特殊处理 ---
-            if key == "systemPrompt":
-                await set_gateway_config("systemPrompt", str(value))
-                invalidate_system_prompt_cache()
-                updated.append("systemPrompt")
-                print(f"[settings] systemPrompt 已更新（{len(str(value))} 字）")
-                continue
-
             # --- 常规字段 ---
             if key == "MEMORY_QUERY_ALIASES_JSON":
                 raw = str(value).strip()
@@ -9106,6 +9119,8 @@ async def save_settings(request: Request):
             "skipped": skipped,
             "message": f"已更新 {len(updated)} 项配置，立即生效"
         }
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"[save_settings] 错误: {e}")
         return {"error": str(e)}

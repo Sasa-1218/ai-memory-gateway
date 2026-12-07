@@ -1,13 +1,13 @@
 # Rora Gateway 当前状态
 
-最后更新：2026-12-05（Asia/Shanghai）
+最后更新：2026-12-07（Asia/Shanghai）
 
 > 本页是长期项目的当前真实状态首页，只保留仍然有效的事实。每完成一个自然功能阶段、发生关键架构变化、准备交接或准备部署时，都必须覆盖更新本页。
 
 ## 版本状态
 
 - 当前 branch：`fix/stable-8d6-calendar-rora-2026-12-03`
-- 当前 HEAD：以包含本页的最新 checkpoint commit 为准；本页创建前为 `6a5c1f964962877bf81000dea789eac542301626`
+- 当前 HEAD：`3545f187e8d238a32b219bdbdfc15059a578b9f3`（本地工作树另有本阶段未提交的规则、状态、Dashboard、Prompt 安全和测试修改；详见 `git status`）
 - 开发起点：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前线上运行 commit：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前开发内容尚未部署。
@@ -25,36 +25,79 @@
 - 已从确切稳定版本重新建立干净开发线，并选择性移植所需能力。
 - 保留每 8 轮摘要机制；支持真实摘要日期格式解析、摘要日历索引和北京时间最近 X 天滑动读取，旧摘要不删除。
 - 统一日历支持“摘要 / 信 / 每天一句话”切换；每天一句话采用周期内稳定、跨周期轮转的持久分配设计。
-- 话题池与持续进展共用同一套主题数据；待办独立管理 pending、confirm、completed、cancelled 状态。
+- 话题池与持续进展共用同一套主题数据；待办独立管理 pending、needs_confirmation、completed、cancelled、changed 状态。
 - 已实现 Prompt 只读合并预览，以及需显式确认的快照、CAS、手动执行和回滚机制；启动自动迁移已取消。
 - 已实现摘要恢复的只读证据分析，以及快照、dry-run、CAS 和回滚能力；未在线上执行。
 - 已增强客户端上下文诊断，可区分捕获内容、实际透传内容、最终上游布局和 provider usage，并用 hash 串联。
-- 已有自包含 Dashboard 产品预览；完整回归测试最近记录为 `408 passed, 32 skipped, 13 subtests passed`。
+- 已将自包含 Dashboard 产品预览的视觉与交互方式合并进生产 Dashboard；日历、话题、待办和上游诊断继续读取真实 API，没有把示例数据带入生产页面。
+- Dashboard 的 Prompt 管理已改为显式 preview → hash/CAS apply → snapshot → rollback；通用 `/api/settings` 已拒绝直接写 `systemPrompt`，数据库唯一真源仍是 `gateway_config.systemPrompt`。
+
+## 2026-12-05 至 2026-12-07 验证结果
+
+- 在与 `Dockerfile` 一致的 Python 3.12 一次性容器中重新运行完整测试：`408 passed, 32 skipped`（收集 440 项，2.39 秒）。当前 pytest 输出不再单列旧报告中的 13 个 subtests，因此不能继续把旧数字当作本轮输出。
+- 重新运行 Prompt、Prompt 迁移、摘要边界专项：`25 passed`（1.07 秒）。
+- `node --check` 已通过 `static/js/dashboard.js`、`static/js/legacy-boundary.js`、`static/js/memory-bulk-restore.js`。
+- `templates/dashboard.html` 与 `previews/dashboard-product-preview.html` 均通过 Python HTML parser；`git diff --check` 通过。旧记录中的 `templates/dashboard-preview.html` 不存在于当前真实工作树，不能继续写成已验证文件。
+- 2026-12-06 在服务器现有 Gateway Python 3.12.16 应用容器中复用 `/tmp/rora-pytest`（pytest 9.2.0），并使用独立一次性 `pgvector/pgvector:0.8.0-pg17` 测试数据库容器，重新运行 4 项真实 PostgreSQL 集成测试：`test_rora_prompt_postgres.py` 1 项与 `test_summary_boundary_postgres.py` 3 项全部通过，结果为 `4 passed in 3.16s`。测试显式清空生产 `DATABASE_URL`，只连接固定的隔离数据库 `gateway_test`；未连接或修改生产数据库。该结果验证了 Prompt CAS/回滚和摘要边界确认、冲突拒绝、事务回滚的真实 SQL 行为，不等同于应用完整首次启动写入的动态验证。
+- 2026-12-06 使用同一服务器 Gateway Python 3.12.16 应用容器与独立一次性 PostgreSQL 17 测试库，对当前代码执行两次真实 `lifespan`。动态验证结果：33 张表齐全；哨兵 Prompt、聊天（含 metadata）、记忆、当前摘要、`a_start_round`、`summary_checkpoint_user_id`、历史摘要和已有 `partition_session_id` 两次启动均未变化；首次启动会把 6 个连续记忆自动化键覆盖为默认值并写迁移标记，但保留已有 `CONTINUITY_RECENT_DAYS=9`；迁移标记存在后，第二次启动保留人工改回的 `CONTINUITY_CONTEXT_ENABLED=false` 与 `CONTINUITY_AUTO_POLL_MINUTES=37`；同名 `user_birthday` 预置纪念日两次都被覆盖，旧 `story_anniversary` 被删除；隔离 session 无消息时两个真实后台首 tick 未写 topic、todo、job、token usage 或经历卡任务。测试未连接生产数据库，临时库、服务器临时源码和脚本均已清理。
+- Dashboard 合并后专项测试：`19 passed in 2.15s`。随后在当前代码上重新运行完整无数据库回归：`412 passed, 32 skipped, 13 subtests passed in 6.19s`；唯一 warning 是 Starlette TestClient 对 anyio 旧别名的弃用提示。新增测试覆盖真实数据容器、诊断 API 接线、Prompt 安全流程 UI 和通用 settings 旁路拒绝。
+- 2026-12-06 用本机无头 Chrome 的设备模拟接口审核当前生产模板，覆盖 1440px 桌面与 390px 手机视口；页面由 localhost 临时服务加载真实 HTML/CSS/JavaScript，并用受控代表性 API 数据验证日历、摘要、信、每天一句话、话题、待办、本轮上下文、hash 链、provider usage、当前/历史摘要和 Prompt 安全入口。页面级横向溢出、重复 ID、脚本异常均为 0；Prompt 错误确认词在 apply 与 rollback 两条路径都被拒绝。审核发现手机顶部状态区可读性不足，已改为两列布局，第三项与保存按钮独占整行并复验通过。临时服务器的图标路由 404 不属于 Dashboard 应用错误。
+- startup-write 覆盖修复专项：普通测试 `11 passed in 2.07s`；随后在严格固定的隔离 `gateway_test` 中执行两次真实 `database.init_tables()`，结果 `1 passed in 2.17s`。人工连续记忆配置（包括空字符串值）、人工同 event type 纪念日、旧 `story_anniversary` 及原 `updated_at` 均保留；真正缺失的默认配置与预置纪念日仍会创建。
+- 最终 Dashboard/startup/Prompt 专项：`11 passed in 2.90s`；随后在包含手机布局修复的最终工作树运行完整无生产数据库回归：`415 passed, 33 skipped, 13 subtests passed in 5.85s`。唯一 warning 仍是 Starlette TestClient 的 anyio 旧别名弃用提示。
+- 2026-12-07 继续复用服务器现有 Gateway Python 3.12 容器、`/tmp/rora-pytest` 和服务器已有 `pgvector/pgvector:0.8.0-pg17`，在独立一次性 PostgreSQL 17 测试库中补跑此前完整回归跳过的其余 28 项真实 PostgreSQL 条件测试，结果为 `28 passed in 5.16s`。覆盖 conversation recycle 3 项、memory bulk restore 7 项、partition history 2 项、Pawwake migration 1 项、pinned memory 4 项、verified sources 4 项、experience cards transaction 7 项；测试显式清空生产 `DATABASE_URL`，临时数据库和源码目录均已清理。结合此前 Prompt/摘要 4 项与 startup defaults 1 项，33 项 PostgreSQL 条件测试现已全部在真实 PostgreSQL 路径通过。
+- 2026-12-07 通过 GitHub Contents / Git Blob API 直接核实：基线 commit `8d6fee6f902af669007b1430a0b7399d848e437a` 中 `wheels/jieba-0.42.1.tar.gz` 仍为 19,214,172 字节，blob `101b2ef499c0c3044abc770cf6ba09bfce958463`；`static/rora-avatar.png` blob 为 `ec658ca366dc40dffea475324e4859685f96ec89`。Mac 工作树缺失是 partial clone / sparse checkout 的本地表现，不再视为 GitHub → Coolify 构建阻塞，不再进行 wheel SCP/rsync。
+
+## 首次启动数据库写入审计
+
+入口为 `main.py` 的 `lifespan`。仅当 `MEMORY_ENABLED=true` 时，依次调用 `init_tables()`、`init_continuity_tables()`、`init_calendar_content_tables()`、`ensure_token_usage_table()`，恢复数据库配置，执行一次性连续记忆默认配置迁移，并启动经历卡与连续记忆后台循环。
+
+### Schema 初始化清单（33 张表）
+
+- 核心与运行状态（22）：`conversations`、`memories`、`conversation_recycle_bin`、`shared_experience_cards`、`experience_card_generation_jobs`、`experience_card_auto_state`、`gateway_config`、`system_prompt_snapshots`、`session_cache_state`、`historical_summaries`、`summary_health_status`、`operational_health_status`、`important_dates`、`shadow_push_decisions`、`shadow_mind_state`、`shadow_mind_event_log`、`shadow_mind_state_history`、`thought_pool`、`drive_event_log`、`io_context_events`、`io_context_latest`、`token_usage`。
+- 连续记忆（7）：`diary_entries`、`diary_entry_versions`、`topic_cards`、`topic_card_versions`、`todo_items`、`todo_item_versions`、`continuity_jobs`。
+- 日历内容（4）：`calendar_letters`、`daily_quotes`、`daily_quote_cycles`、`daily_quote_assignments`。
+
+DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构上基本幂等；还会尝试 `CREATE EXTENSION IF NOT EXISTS vector`。若扩展不可用则使用 JSON embedding 列，不会因此强制开启向量检索。经历卡任务状态约束会在每次启动时重建，旧列迁移与部分 `ADD COLUMN` 会为既有行补默认值，但没有发现启动时改写聊天、记忆、摘要正文、摘要游标或 checkpoint 的 DML。
+
+### 业务默认值和条件写入
+
+- `important_dates`：预置纪念日现按 `event_type` 使用 `INSERT ... ON CONFLICT DO NOTHING`，只创建真正不存在的记录；已有同名 event type 的人工字段和 `updated_at` 不再改写，旧 `story_anniversary` 也不再在启动时删除。
+- 连续记忆默认迁移：仅当 `CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED` 不为 `true` 时检查 7 个产品默认键；每个键只在数据库字典中完全不存在时初始化，已有 `false`、自定义数值或空字符串都保留，最后写入迁移完成标记。标记存在后不再写任何默认值。
+- 分区 session：仅在启用分区、数据库尚无 `partition_session_id` 且环境变量非空时写入；已有数据库值只读取、不覆盖。
+- Prompt：`lifespan` 不执行 Prompt apply 或自动迁移。首次实际请求调用 `get_system_prompt()` 时，只有数据库缺少 `systemPrompt` 才会把非空 `system_prompt.txt` fallback 写入；已有数据库 Prompt 不覆盖。
+- 启动完成后两个后台循环会立即执行一次 tick 再休眠。经历卡循环仅在相应开关开启时可能写任务、卡片、状态、token usage 和健康状态；连续记忆自动整理默认会被上述迁移开启，满足活跃 session、静默时间、新消息和模型配置等条件时，可能写 topic/todo、版本、`continuity_jobs` checkpoint 和 token usage。这些不是 schema 初始化，生产部署前必须明确决定是否允许首次启动立即运行。
+
+风险判断（静态审计 + 隔离 PostgreSQL 动态验证）：未发现首次启动直接重写现有 Prompt、摘要正文、摘要 cursor/checkpoint、记忆正文或历史聊天；已确认的同名 `important_dates` 和连续记忆默认配置覆盖风险已由“仅缺失初始化”关闭。启动仍不是纯只读：后台任务会立即 tick；无消息隔离场景已验证不写数据，但生产存在满足自动整理条件的新消息时仍可能按既有业务规则产生记录。
 
 ## 当前未完成事项
 
 - Prompt 合并稿尚待用户审阅确认，未执行线上写入；客户端 System / 世界书的真实段落级重复仍无法完整核验。
 - 摘要真实覆盖边界尚未确认，自动摘要恢复继续暂停；任何候选都不得直接执行。
-- 自包含 Dashboard 预览尚未合并到生产 Dashboard，真实信件与每天一句话数据尚未导入。
-- 开发分支尚未部署；远端同名分支的推送状态仍需在具备 GitHub 登录的终端核实。
+- Dashboard 合并代码尚未部署，也未在真实生产数据上做浏览器端到端验收；真实信件与每天一句话数据尚未导入。
+- 开发分支尚未部署；当前有意修改仍需完成最终 diff 审核、commit 并 push 到 GitHub 同名分支。
+- 两个后台循环启动后立即 tick 的既有行为未在本阶段修改；部署前仍需确认这符合生产预期。
+- Coolify 当前仍把多项 Gateway 运行时凭据同时标记为 build-time；在取消敏感 build-time 注入并通过不部署候选镜像的 `docker history` 检查前，不得正式部署或轮换新凭据。
 
 ## 当前已知风险
 
 - 线上摘要正文曾被整体替换和局部编辑，正文、旧游标与真实覆盖范围不完全一致；猜错边界会重复摘要旧事实。
 - Prompt 强化可能与客户端 System / 世界书重复；缺少客户端原始分段时不能把合并后的 `role=system` 误判为单一来源。
-- 当前产品预览使用示例数据，不能视为生产 Dashboard 已完成或已接入真实数据。
+- `previews/dashboard-product-preview.html` 仍只是示例数据参考；生产模板已经接入真实 API，但未部署前不能视为线上 Dashboard 已更新。
+- 首次启动并非纯只读初始化；默认配置覆盖已修复，但立即后台 tick 在满足现有业务条件时仍可能产生新业务记录。
+- 当前线上镜像历史元数据包含明文敏感配置。本文不记录具体值；已确认根因是 Coolify 同时启用 runtime/buildtime，必须先关闭构建阶段注入并验证候选镜像 history，再轮换凭据。
 
 ## 下一步
 
-1. 由用户审阅完整 Prompt 合并预览，决定是否继续手动迁移流程。
-2. 使用更细的只读历史核验逐块确认摘要覆盖范围，或由用户人工确认边界。
-3. 验收 Dashboard 桌面与手机预览，再决定生产页面的视觉与数据接入范围。
-4. 在本地继续专项与完整回归；任何部署前重新核对本页、handoff、真实仓库和线上只读状态。
-5. GitHub 登录可用后核实并推送当前同名分支；不合并 `main`、不创建 PR、不给线上写入。
+1. 完成当前 diff 审核、commit，并 push 到 GitHub 同名分支；不合并 `main`。
+2. 在 Coolify production 与 preview 两组配置中保留敏感变量 runtime、取消 buildtime；`PIP_INDEX_URL` 不再携带认证信息进入普通 build arg。
+3. 构建不部署候选镜像并检查 `docker history`；仍有敏感值即停止，不部署。
+4. 候选构建确认安全后，另行制定凭据轮换、runtime 更新和正式部署步骤；本阶段不轮换、不部署。
+5. Prompt 合并与摘要边界仍等待用户独立审阅确认，不与本次代码交接或构建安全修复混做。
 
 ## 详细文档
 
 - [开发交接](docs/HANDOFF-2026-12-04.md)
+- [最新本地/服务器交接](HANDOFF-2026-12-07.md)
 - [部署前完整报告](docs/predeploy-final-report-2026-12-04.md)
 - [Rora Prompt 完整合并预览](docs/rora-prompt-merge-preview-2026-12-04.md)
 - [摘要恢复只读证据报告](docs/summary-recovery-readonly-evidence-2026-12-04.md)
