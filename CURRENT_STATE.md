@@ -8,7 +8,7 @@
 
 - 当前 branch：`fix/stable-8d6-calendar-rora-2026-12-03`
 - 当前代码交付 commit：`66b83a58b9bb700d7efc8e966fa8f3919442f93b`（Dashboard、startup defaults、测试与交接提交）
-- 当前远端 HEAD：`ffac3937ccd92e8401f78f70ad044f7d3487f6e4`（PostgreSQL 全量条件测试与 Coolify 构建安全验证状态收口；其后仅有交接规则文字更新）
+- PostgreSQL 全量条件测试与 Coolify 构建安全状态收口 commit：`ffac3937ccd92e8401f78f70ad044f7d3487f6e4`；其后仅允许交接规则/状态文字维护，实际远端 HEAD 以 GitHub 当前分支为准。
 - 开发起点：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前线上运行 commit：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前开发内容尚未部署。
