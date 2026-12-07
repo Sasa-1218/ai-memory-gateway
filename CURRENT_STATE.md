@@ -7,7 +7,8 @@
 ## 版本状态
 
 - 当前 branch：`fix/stable-8d6-calendar-rora-2026-12-03`
-- 当前代码交付 commit：`66b83a58b9bb700d7efc8e966fa8f3919442f93b`（Dashboard、startup defaults、测试与交接提交；本页的最终 Coolify 状态收口将形成其后的文档提交）
+- 当前代码交付 commit：`66b83a58b9bb700d7efc8e966fa8f3919442f93b`（Dashboard、startup defaults、测试与交接提交）
+- 当前远端 HEAD：`ffac3937ccd92e8401f78f70ad044f7d3487f6e4`（PostgreSQL 全量条件测试与 Coolify 构建安全验证状态收口；其后仅有交接规则文字更新）
 - 开发起点：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前线上运行 commit：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前开发内容尚未部署。
@@ -92,7 +93,7 @@ DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构�
 
 ## 下一步
 
-1. GitHub 侧从已 push 的同名分支继续代码审阅或开发；Mac 不再作为测试环境建设目标。
+1. 代码修改、审阅和交接默认直接基于已 push 的 GitHub 同名分支；Mac 不作为测试、构建或依赖安装的前置环境。
 2. 正式部署前制定并经用户确认凭据轮换清单、runtime 更新、Coolify 来源分支/commit 切换和回滚步骤。
 3. 部署新镜像并验证稳定、旧凭据失效后，才可删除旧 Gateway 镜像；本阶段不执行这些动作。
 4. 部署前再次确认是否接受两个后台循环启动后立即 tick 的既有行为。
@@ -101,7 +102,7 @@ DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构�
 ## 详细文档
 
 - [开发交接](docs/HANDOFF-2026-12-04.md)
-- [最新本地/服务器交接](HANDOFF-2026-12-07.md)
+- [最新 GitHub/服务器交接](HANDOFF-2026-12-07.md)
 - [部署前完整报告](docs/predeploy-final-report-2026-12-04.md)
 - [Rora Prompt 完整合并预览](docs/rora-prompt-merge-preview-2026-12-04.md)
 - [摘要恢复只读证据报告](docs/summary-recovery-readonly-evidence-2026-12-04.md)
