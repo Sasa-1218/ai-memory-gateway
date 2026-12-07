@@ -101,8 +101,8 @@ DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构�
 
 ## 详细文档
 
-- [开发交接](docs/HANDOFF-2026-12-04.md)
-- [最新 GitHub/服务器交接](HANDOFF-2026-12-07.md)
-- [部署前完整报告](docs/predeploy-final-report-2026-12-04.md)
-- [Rora Prompt 完整合并预览](docs/rora-prompt-merge-preview-2026-12-04.md)
-- [摘要恢复只读证据报告](docs/summary-recovery-readonly-evidence-2026-12-04.md)
+- [最新 GitHub/服务器交接（当前执行入口）](HANDOFF-2026-12-07.md)
+- [2026-12-04 开发交接（历史资料，仅供追溯）](docs/HANDOFF-2026-12-04.md)
+- [2026-12-04 部署前报告（历史资料，仅供追溯）](docs/predeploy-final-report-2026-12-04.md)
+- [Rora Prompt 完整合并预览（尚待用户独立审阅）](docs/rora-prompt-merge-preview-2026-12-04.md)
+- [摘要恢复只读证据报告（尚未执行线上恢复）](docs/summary-recovery-readonly-evidence-2026-12-04.md)
