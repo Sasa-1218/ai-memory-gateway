@@ -7,10 +7,11 @@
 ## 版本状态
 
 - 当前 branch：`fix/stable-8d6-calendar-rora-2026-12-03`
-- 当前 HEAD：`3545f187e8d238a32b219bdbdfc15059a578b9f3`（本地工作树另有本阶段未提交的规则、状态、Dashboard、Prompt 安全和测试修改；详见 `git status`）
+- 当前代码交付 commit：`66b83a58b9bb700d7efc8e966fa8f3919442f93b`（Dashboard、startup defaults、测试与交接提交；本页的最终 Coolify 状态收口将形成其后的文档提交）
 - 开发起点：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前线上运行 commit：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前开发内容尚未部署。
+- GitHub 远端分支：`origin/fix/stable-8d6-calendar-rora-2026-12-03`，已成功 push 并设置 upstream。
 
 ## 最高优先级限制
 
@@ -46,6 +47,9 @@
 - 最终 Dashboard/startup/Prompt 专项：`11 passed in 2.90s`；随后在包含手机布局修复的最终工作树运行完整无生产数据库回归：`415 passed, 33 skipped, 13 subtests passed in 5.85s`。唯一 warning 仍是 Starlette TestClient 的 anyio 旧别名弃用提示。
 - 2026-12-07 继续复用服务器现有 Gateway Python 3.12 容器、`/tmp/rora-pytest` 和服务器已有 `pgvector/pgvector:0.8.0-pg17`，在独立一次性 PostgreSQL 17 测试库中补跑此前完整回归跳过的其余 28 项真实 PostgreSQL 条件测试，结果为 `28 passed in 5.16s`。覆盖 conversation recycle 3 项、memory bulk restore 7 项、partition history 2 项、Pawwake migration 1 项、pinned memory 4 项、verified sources 4 项、experience cards transaction 7 项；测试显式清空生产 `DATABASE_URL`，临时数据库和源码目录均已清理。结合此前 Prompt/摘要 4 项与 startup defaults 1 项，33 项 PostgreSQL 条件测试现已全部在真实 PostgreSQL 路径通过。
 - 2026-12-07 通过 GitHub Contents / Git Blob API 直接核实：基线 commit `8d6fee6f902af669007b1430a0b7399d848e437a` 中 `wheels/jieba-0.42.1.tar.gz` 仍为 19,214,172 字节，blob `101b2ef499c0c3044abc770cf6ba09bfce958463`；`static/rora-avatar.png` blob 为 `ec658ca366dc40dffea475324e4859685f96ec89`。Mac 工作树缺失是 partial clone / sparse checkout 的本地表现，不再视为 GitHub → Coolify 构建阻塞，不再进行 wheel SCP/rsync。
+- 2026-12-07 已将当前全部有意修改提交为 `66b83a58b9bb700d7efc8e966fa8f3919442f93b` 并 push 到 GitHub 同名分支，未 merge `main`、未创建 PR、未部署。
+- 2026-12-07 已在 Coolify 数据库中把 11 个敏感变量的 production/preview 共 22 条记录改为 `runtime=true, buildtime=false`；`PIP_INDEX_URL` 改为 `runtime=false, buildtime=false`。变量和值均未删除或轮换，运行中容器未重启。
+- 从 GitHub 同名分支浅克隆 commit `66b83a58b9bb700d7efc8e966fa8f3919442f93b`，成功构建未启动、未部署的候选镜像 `rora-gateway-candidate:66b83a5`。候选 `docker history` 对当前运行容器的 11 个非空敏感值逐项核对均为 clean，且不存在敏感变量赋值；旧 `PIP_INDEX_URL` 不含 URL 认证结构，候选镜像未设置该环境变量。
 
 ## 首次启动数据库写入审计
 
@@ -74,9 +78,9 @@ DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构�
 - Prompt 合并稿尚待用户审阅确认，未执行线上写入；客户端 System / 世界书的真实段落级重复仍无法完整核验。
 - 摘要真实覆盖边界尚未确认，自动摘要恢复继续暂停；任何候选都不得直接执行。
 - Dashboard 合并代码尚未部署，也未在真实生产数据上做浏览器端到端验收；真实信件与每天一句话数据尚未导入。
-- 开发分支尚未部署；当前有意修改仍需完成最终 diff 审核、commit 并 push 到 GitHub 同名分支。
+- 开发分支已 push 但尚未部署；Coolify 应用当前仍配置旧来源分支/commit，正式部署前需要明确切换到已审核的 GitHub 同名分支和最终 commit。
 - 两个后台循环启动后立即 tick 的既有行为未在本阶段修改；部署前仍需确认这符合生产预期。
-- Coolify 当前仍把多项 Gateway 运行时凭据同时标记为 build-time；在取消敏感 build-time 注入并通过不部署候选镜像的 `docker history` 检查前，不得正式部署或轮换新凭据。
+- 旧 Gateway 镜像仍保留历史泄露值；新构建泄露路径已经关闭并由候选镜像验证，但旧凭据尚未轮换、旧镜像尚未删除。
 
 ## 当前已知风险
 
@@ -84,15 +88,15 @@ DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构�
 - Prompt 强化可能与客户端 System / 世界书重复；缺少客户端原始分段时不能把合并后的 `role=system` 误判为单一来源。
 - `previews/dashboard-product-preview.html` 仍只是示例数据参考；生产模板已经接入真实 API，但未部署前不能视为线上 Dashboard 已更新。
 - 首次启动并非纯只读初始化；默认配置覆盖已修复，但立即后台 tick 在满足现有业务条件时仍可能产生新业务记录。
-- 当前线上镜像历史元数据包含明文敏感配置。本文不记录具体值；已确认根因是 Coolify 同时启用 runtime/buildtime，必须先关闭构建阶段注入并验证候选镜像 history，再轮换凭据。
+- 当前线上旧镜像历史元数据仍包含明文敏感配置。本文不记录具体值；新构建路径已关闭泄露，但必须在正式部署前轮换受影响凭据、更新 runtime 环境变量，并在新版本稳定和旧凭据失效后再处理旧镜像。
 
 ## 下一步
 
-1. 完成当前 diff 审核、commit，并 push 到 GitHub 同名分支；不合并 `main`。
-2. 在 Coolify production 与 preview 两组配置中保留敏感变量 runtime、取消 buildtime；`PIP_INDEX_URL` 不再携带认证信息进入普通 build arg。
-3. 构建不部署候选镜像并检查 `docker history`；仍有敏感值即停止，不部署。
-4. 候选构建确认安全后，另行制定凭据轮换、runtime 更新和正式部署步骤；本阶段不轮换、不部署。
-5. Prompt 合并与摘要边界仍等待用户独立审阅确认，不与本次代码交接或构建安全修复混做。
+1. GitHub 侧从已 push 的同名分支继续代码审阅或开发；Mac 不再作为测试环境建设目标。
+2. 正式部署前制定并经用户确认凭据轮换清单、runtime 更新、Coolify 来源分支/commit 切换和回滚步骤。
+3. 部署新镜像并验证稳定、旧凭据失效后，才可删除旧 Gateway 镜像；本阶段不执行这些动作。
+4. 部署前再次确认是否接受两个后台循环启动后立即 tick 的既有行为。
+5. Prompt 合并与摘要边界仍等待用户独立审阅确认，不与部署自动执行。
 
 ## 详细文档
 
