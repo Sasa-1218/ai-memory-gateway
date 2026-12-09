@@ -50,9 +50,10 @@ class RecallBudgetWiringTests(unittest.TestCase):
     def test_dashboard_is_single_card_and_persists_normalized_value(self):
         html = (ROOT / "templates/dashboard.html").read_text(encoding="utf-8")
         source = (ROOT / "main.py").read_text(encoding="utf-8")
-        self.assertIn('id="set-EXPERIENCE_RECALL_MAX_CARDS" class="input" min="1" max="1" value="1" readonly', html)
+        self.assertNotIn('id="set-EXPERIENCE_RECALL_MAX_CARDS"', html)
+        self.assertIn('系统保护：每次最多浮现 1 张', html)
         self.assertIn('"EXPERIENCE_RECALL_MAX_CARDS": 1,', source)
-        self.assertIn('if key == "EXPERIENCE_RECALL_MAX_CARDS":', source)
+        self.assertIn('"EXPERIENCE_RECALL_MAX_CARDS": lambda v: 1,', source)
 
     def test_experience_card_default_off_and_interval_unchanged(self):
         source = (ROOT / "main.py").read_text(encoding="utf-8")

@@ -1,17 +1,18 @@
 # Rora Gateway 当前状态
 
-最后更新：2026-12-07（Asia/Shanghai）
+最后更新：2026-12-09（Asia/Shanghai）
 
 > 本页是长期项目的当前真实状态首页，只保留仍然有效的事实。每完成一个自然功能阶段、发生关键架构变化、准备交接或准备部署时，都必须覆盖更新本页。
 
 ## 版本状态
 
 - 当前 branch：`fix/stable-8d6-calendar-rora-2026-12-03`
-- 当前代码交付 commit：`66b83a58b9bb700d7efc8e966fa8f3919442f93b`（Dashboard、startup defaults、测试与交接提交）
+- 上一个已交付功能 commit：`66b83a58b9bb700d7efc8e966fa8f3919442f93b`（Dashboard、startup defaults、测试与交接提交）
 - PostgreSQL 全量条件测试与 Coolify 构建安全状态收口 commit：`ffac3937ccd92e8401f78f70ad044f7d3487f6e4`；其后仅允许交接规则/状态文字维护，实际远端 HEAD 以 GitHub 当前分支为准。
 - 开发起点：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前线上运行 commit：`8d6fee6f902af669007b1430a0b7399d848e437a`
 - 当前开发内容尚未部署。
+- 本阶段提交前基准 HEAD：`d4d4c7536e13dc456457e3f92e64a4a0041c6ae9`；最终 Dashboard 配置与 UI 收口代码、测试和交接文档与本文同一提交，交付 commit 以本文所在分支的当前 HEAD 为准。
 - GitHub 远端分支：`origin/fix/stable-8d6-calendar-rora-2026-12-03`，已成功 push 并设置 upstream。
 
 ## 最高优先级限制
@@ -59,6 +60,17 @@
 - 2026-12-07 已在 Coolify 数据库中把 11 个敏感变量的 production/preview 共 22 条记录改为 `runtime=true, buildtime=false`；`PIP_INDEX_URL` 改为 `runtime=false, buildtime=false`。变量和值均未删除或轮换，运行中容器未重启。
 - 从 GitHub 同名分支浅克隆 commit `66b83a58b9bb700d7efc8e966fa8f3919442f93b`，成功构建未启动、未部署的候选镜像 `rora-gateway-candidate:66b83a5`。候选 `docker history` 对当前运行容器的 11 个非空敏感值逐项核对均为 clean，且不存在敏感变量赋值；旧 `PIP_INDEX_URL` 不含 URL 认证结构，候选镜像未设置该环境变量。
 
+## 2026-12-09 Dashboard 配置与 UI 收口最终状态
+
+- UI 已通过用户验收并锁定：日历/信息卡、六类设置中心、模块摘要与原地展开、摘要管理、本轮上下文、System Prompt 和浅色语义按钮已收口；wide-1440 / narrow-390 均无水平溢出，browser console error 为 0。
+- 用户策略设置已完整接入 `gateway_config → startup restore → /api/settings GET/PUT 校验 → runtime hot update → Dashboard`：主动消息上限/最短间隔/常规频率、记忆提取与注入开关、摘要异常提醒、连续整理周期/静默时间、经历卡自动生成周期/静默时间、IO 接收频率和共享召回预算。
+- 设置页必须完整加载后才可保存；折叠和分类只改变展示，所有控件仍在 DOM 中。部分 API 保存只写提交字段，不会重置其他类别。
+- 内部保护未暴露为普通设置：经历卡单次最多 1 张、经历/连续整理 batch limit、主动消息随机抖动、decision cooldown、Bark/HTTP 重试和 Prompt CAS/快照/回滚协议仍是内部安全与实现边界。
+- 最终服务器 Gateway Python 3.12 专项：`311 passed, 7 skipped, 13 subtests passed in 5.25s`；覆盖 Dashboard/settings、push、IO、continuity、experience、memory、summary 和 Prompt。
+- 服务器独立 PostgreSQL 17：settings/startup 持久化与重启恢复 `2 passed in 2.58s`，Prompt/摘要事务路径 `4 passed in 2.14s`；显式使用 `gateway_test`，未连接生产数据库。
+- 最终完整无生产数据库回归：`420 passed, 34 skipped, 13 subtests passed in 6.26s`；唯一 warning 为既有 Starlette/anyio 弃用提示。JavaScript syntax、HTML parser、重复 ID 和 `git diff --check` 全部通过。
+- 详细配置分类与固定边界见 `docs/dashboard-config-audit-2026-12-08.md`。
+
 ## 首次启动数据库写入审计
 
 入口为 `main.py` 的 `lifespan`。仅当 `MEMORY_ENABLED=true` 时，依次调用 `init_tables()`、`init_continuity_tables()`、`init_calendar_content_tables()`、`ensure_token_usage_table()`，恢复数据库配置，执行一次性连续记忆默认配置迁移，并启动经历卡与连续记忆后台循环。
@@ -86,10 +98,11 @@ DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构�
 - Prompt 合并稿尚待用户审阅确认，未执行线上写入；客户端 System / 世界书的真实段落级重复仍无法完整核验。
 - 摘要真实覆盖边界尚未确认，自动摘要恢复继续暂停；任何候选都不得直接执行。
 - Dashboard 合并代码尚未部署，也未在真实生产数据上做浏览器端到端验收；真实信件与每天一句话数据尚未导入。
+- Dashboard 配置与 UI 收口已通过验收和最终测试，但仍未部署；生产仍运行旧 commit。
 - 开发分支已 push 但尚未部署；Coolify 应用当前仍配置旧来源分支/commit，正式部署前需要明确切换到已审核的 GitHub 同名分支和最终 commit。
 - 两个后台循环启动后立即 tick 的既有行为未在本阶段修改；部署前仍需确认这符合生产预期。
 - 旧 Gateway 镜像仍保留历史泄露值；新构建泄露路径已经关闭并由候选镜像验证，但旧凭据尚未轮换、旧镜像尚未删除。
-- Aru 工具重复调用旧问题仍未确认修复；本阶段没有完成该客户端专项排查。
+- Aru 工具重复调用旧问题仍未确认修复，属于后续独立专项；本阶段没有完成该客户端专项排查，不得误写为已解决。
 
 ## 当前已知风险
 
@@ -101,11 +114,12 @@ DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构�
 
 ## 下一步
 
-1. 代码修改、审阅和交接默认直接基于已 push 的 GitHub 同名分支；Mac 不作为测试、构建或依赖安装的前置环境。
+1. 下一阶段为生产部署准备：以已 push 的 GitHub 同名分支和最终 commit 为唯一代码来源，Mac 不作为测试、构建或依赖安装的前置环境。
 2. 正式部署前制定并经用户确认凭据轮换清单、runtime 更新、Coolify 来源分支/commit 切换和回滚步骤。
 3. 部署新镜像并验证稳定、旧凭据失效后，才可删除旧 Gateway 镜像；本阶段不执行这些动作。
 4. 部署前再次确认是否接受两个后台循环启动后立即 tick 的既有行为。
 5. Prompt 合并与摘要边界仍等待用户独立审阅确认，不与部署自动执行。
+6. Aru 工具重复调用留待后续专项，不与本次部署自动捆绑。
 
 ## 详细文档
 
@@ -114,3 +128,5 @@ DDL 主要使用 `IF NOT EXISTS` 或先检查后变更，重复启动在结构�
 - [2026-12-04 部署前报告（历史资料，仅供追溯）](docs/predeploy-final-report-2026-12-04.md)
 - [Rora Prompt 完整合并预览（尚待用户独立审阅）](docs/rora-prompt-merge-preview-2026-12-04.md)
 - [摘要恢复只读证据报告（尚未执行线上恢复）](docs/summary-recovery-readonly-evidence-2026-12-04.md)
+- [Dashboard 配置审计](docs/dashboard-config-audit-2026-12-08.md)
+- [2026-12-09 最终交接](docs/HANDOFF-2026-12-09.md)

@@ -10,6 +10,14 @@ import main
 TEST_DSN = "postgresql://test:test@127.0.0.1:5432/gateway_test"
 
 
+class FakeRequest:
+    def __init__(self, payload):
+        self.payload = payload
+
+    async def json(self):
+        return dict(self.payload)
+
+
 @unittest.skipUnless(
     os.environ.get("TEST_DATABASE_URL") == TEST_DSN,
     "Requires explicitly isolated gateway_test database",
@@ -98,6 +106,76 @@ class StartupDefaultsPostgresTests(unittest.IsolatedAsyncioTestCase):
             {item["event_type"] for item in database.IMPORTANT_DATES_SEED}
             .issubset({row["event_type"] for row in event_types})
         )
+
+    async def test_dashboard_product_settings_persist_and_restore_from_postgres(self):
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "CREATE TABLE gateway_config(key TEXT PRIMARY KEY, value TEXT DEFAULT '')"
+            )
+
+        keys = (
+            "MEMORY_EXTRACT_ENABLED", "PUSH_MAX_PER_DAY",
+            "PUSH_HARD_MINIMUM_MINUTES", "PUSH_NORMAL_MIN_MINUTES",
+            "SUMMARY_ALERTS_ENABLED", "SUMMARY_ALERT_AFTER_FAILURES",
+            "SUMMARY_ALERT_COOLDOWN_HOURS", "IO_CONTEXT_INGEST_INTERVAL_SECONDS",
+            "CONTINUITY_AUTO_POLL_MINUTES", "CONTINUITY_AUTO_SILENCE_MINUTES",
+            "EXPERIENCE_CARD_AUTO_GENERATE",
+            "EXPERIENCE_CARD_AUTO_POLL_MINUTES",
+            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES",
+            "SHARED_RECALL_BUDGET_ENABLED",
+            "SHARED_RECALL_MAX_CHARS", "SHARED_RECALL_CARD_MAX_CHARS",
+        )
+        original = {key: getattr(main, key) for key in keys}
+        try:
+            result = await main.save_settings(FakeRequest({
+                "MEMORY_EXTRACT_ENABLED": False,
+                "PUSH_MAX_PER_DAY": 9,
+                "PUSH_HARD_MINIMUM_MINUTES": 240,
+                "PUSH_NORMAL_MIN_MINUTES": 60,
+                "SUMMARY_ALERTS_ENABLED": False,
+                "SUMMARY_ALERT_AFTER_FAILURES": 5,
+                "SUMMARY_ALERT_COOLDOWN_HOURS": 24,
+                "IO_CONTEXT_INGEST_INTERVAL_SECONDS": 0,
+                "CONTINUITY_AUTO_POLL_MINUTES": 720,
+                "CONTINUITY_AUTO_SILENCE_MINUTES": 60,
+                "EXPERIENCE_CARD_AUTO_GENERATE": True,
+                "EXPERIENCE_CARD_AUTO_POLL_MINUTES": 360,
+                "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": 120,
+                "SHARED_RECALL_BUDGET_ENABLED": True,
+                "SHARED_RECALL_MAX_CHARS": 1000,
+                "SHARED_RECALL_CARD_MAX_CHARS": 500,
+            }))
+            self.assertEqual(result["status"], "ok")
+
+            stored = await database.get_all_gateway_config()
+            self.assertEqual(stored["PUSH_NORMAL_MIN_MINUTES"], "240")
+            self.assertEqual(stored["SHARED_RECALL_CARD_MAX_CHARS"], "200")
+            self.assertEqual(stored["IO_CONTEXT_INGEST_INTERVAL_SECONDS"], "0")
+
+            # Simulate process defaults before startup restoration.
+            main.PUSH_MAX_PER_DAY = 7
+            main.PUSH_HARD_MINIMUM_MINUTES = 30
+            main.PUSH_NORMAL_MIN_MINUTES = 120
+            main.IO_CONTEXT_INGEST_INTERVAL_SECONDS = 86400
+            main.EXPERIENCE_CARD_AUTO_GENERATE = False
+            main.SHARED_RECALL_BUDGET_ENABLED = False
+            main.SHARED_RECALL_MAX_CHARS = 8000
+            main.SHARED_RECALL_CARD_MAX_CHARS = 600
+            restored = main._restore_dashboard_product_settings(stored)
+
+            self.assertIn("PUSH_MAX_PER_DAY", restored)
+            self.assertEqual(main.PUSH_MAX_PER_DAY, 9)
+            self.assertEqual(main.PUSH_HARD_MINIMUM_MINUTES, 240)
+            self.assertEqual(main.PUSH_NORMAL_MIN_MINUTES, 240)
+            self.assertEqual(main.IO_CONTEXT_INGEST_INTERVAL_SECONDS, 0)
+            self.assertEqual(main.SHARED_RECALL_CARD_MAX_CHARS, 200)
+            self.assertFalse(main.MEMORY_EXTRACT_ENABLED)
+            self.assertFalse(main.SUMMARY_ALERTS_ENABLED)
+            self.assertTrue(main.EXPERIENCE_CARD_AUTO_GENERATE)
+            self.assertTrue(main.SHARED_RECALL_BUDGET_ENABLED)
+        finally:
+            for key, value in original.items():
+                setattr(main, key, value)
 
 
 if __name__ == "__main__":

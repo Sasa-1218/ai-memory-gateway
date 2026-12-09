@@ -190,7 +190,16 @@ function switchSection(name) {
     }
     if (name === 'settings') {
         loadSettings();
+        switchSettingsGroup(_activeSettingsGroup || 'home');
     }
+    if (name === 'threads') arrangeSummaryManagement();
+}
+
+function arrangeSummaryManagement() {
+    const section = document.getElementById('section-threads');
+    const modal = document.getElementById('summaryModal');
+    if (!section || !modal) return;
+    section.querySelectorAll('.maintenance-fold').forEach(fold => section.insertBefore(fold, modal));
 }
 
 // ============================================
@@ -3122,12 +3131,12 @@ function renderThreadList(threads) {
         
         html += `
         <div style="border: 1px solid ${isActive ? 'var(--primary)' : 'var(--border)'}; border-radius: 8px; padding: 14px; margin-bottom: 8px; ${isActive ? 'background: var(--bg-card); box-shadow: 0 0 0 1px var(--primary);' : ''}">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <span style="font-weight: 600; font-size: 15px;">${t.session_id}</span>
                     ${isActive ? '<span style="background: var(--primary); color: white; font-size: 11px; padding: 2px 8px; border-radius: 10px;">活跃</span>' : ''}
                 </div>
-                <div style="display: flex; gap: 6px;">
+                <div style="display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
                     <button class="btn btn-sm" onclick="renameThread('${t.session_id}')">改名</button>
                     <button class="btn btn-sm" onclick="openSummaryModal('${t.session_id}')">摘要</button>
                     ${!isActive ? `<button class="btn btn-sm btn-primary" onclick="switchThread('${t.session_id}')">切换到此</button>` : ''}
@@ -3970,10 +3979,11 @@ function renderContinuityCalendar() {
         if(date.getUTCMonth()!==m) cls.push('is-other');
         if(ymd===today) cls.push('is-today');
         if(ymd===_continuitySelectedDate) cls.push('is-selected');
-        const tags=items.slice(0,2).map(x=>{
+        const tags=items.slice(0,2).map((x,itemIndex)=>{
             const range=_calendarLayer==='summary'&&(x.date_end||x.date_start)!==(x.date_start||'');
             const label=(_calendarLayer==='quotes'?(x.quote_text||'一句话'):(x.title||'摘要')).replace(/[【】]/g,'').slice(0,14);
-            return '<span class="summary-day-tag'+(range?' range':'')+'">'+continuityEscape(label)+'</span>';
+            const tone=range||_calendarLayer==='quotes'?'yellow':(_calendarLayer==='letters'?'blue':(itemIndex%2?'blue':'purple'));
+            return '<span class="summary-day-tag tone-'+tone+(range?' range':'')+'">'+continuityEscape(label)+'</span>';
         }).join('');
         html+='<button type="button" class="'+cls.join(' ')+'" onclick="selectContinuityDate(\''+ymd+'\')">'+
               '<span class="summary-day-number">'+date.getUTCDate()+'</span>'+
@@ -4004,8 +4014,8 @@ function renderContinuitySelectedDay() {
         '<div class="summary-entry-title">'+continuityEscape(x.title||'当日摘要')+'</div>'+
         (x.date_end!==x.date_start?'<div class="summary-meta">跨日摘要 · '+continuityEscape(x.date_start)+' 至 '+continuityEscape(x.date_end)+'</div>':'')+
         '<div class="summary-entry-text">'+continuityEscape(x.content)+'</div>'+
-        '<div class="memory-actions" style="margin-top:8px;">'+((x.source_message_ids||[]).length?'<button class="btn btn-sm btn-secondary" onclick="regenerateDiaryEntry('+x.id+')">按原聊天重新生成</button>':'')+
-        '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'diary\','+x.id+')">历史版本</button></div>'+
+        '<div class="memory-actions" style="margin-top:8px;">'+((x.source_message_ids||[]).length?'<button class="btn btn-sm btn-info" onclick="regenerateDiaryEntry('+x.id+')">按原聊天重新生成</button>':'')+
+        '<button class="btn btn-sm btn-history" onclick="showContinuityVersions(\'diary\','+x.id+')">历史版本</button></div>'+
         '</div>'
     ).join('') || '<div class="summary-empty">这一天暂时没有摘要。摘要每 8 轮生成一次，有明确日期的段落会自动出现在这里。</div>';
 }
@@ -4024,7 +4034,7 @@ function _renderTopicPool(items) {
         '<div style="margin-top:5px;font-size:13px;line-height:1.55;">'+continuityEscape(x.current_state||x.background||'暂时没有状态说明')+'</div>'+
         ((x.pending_questions||[]).length?'<div class="summary-meta">还没说完：'+continuityEscape((x.pending_questions||[]).join('、'))+'</div>':'')+
         ((x.next_steps||[]).length?'<div class="summary-meta">接下来：'+continuityEscape((x.next_steps||[]).join('、'))+'</div>':'')+
-        '<div class="memory-actions" style="margin-top:7px;"><button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'topic\','+x.id+')">看变化历史</button></div></div>'
+        '<div class="memory-actions" style="margin-top:7px;"><button class="btn btn-sm btn-history" onclick="showContinuityVersions(\'topic\','+x.id+')">看变化历史</button></div></div>'
     ).join('') || '<div class="summary-empty">现在没有正在持续的话题。之后 AI 每天只看新增聊天，有持续进展时会更新这里。</div>';
 }
 function _renderTodos(items) {
@@ -4035,8 +4045,8 @@ function _renderTodos(items) {
         '<div class="summary-todo-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(_todoStatusLabel(x.status))+'</span></div>'+
         (x.details?'<div style="margin-top:5px;font-size:13px;line-height:1.55;">'+continuityEscape(x.details)+'</div>':'')+
         '<div class="memory-actions" style="margin-top:7px;">'+
-        '<button class="btn btn-sm btn-secondary" onclick="setTodoStatus(\''+continuityEscape(x.stable_id)+'\',\''+continuityEscape(x.title)+'\',\''+continuityEscape(x.details)+'\',\'completed\')">完成</button>'+
-        '<button class="btn btn-sm btn-secondary" onclick="showContinuityVersions(\'todo\','+x.id+')">看变化历史</button></div></div>'
+        '<button class="btn btn-sm btn-success" onclick="setTodoStatus(\''+continuityEscape(x.stable_id)+'\',\''+continuityEscape(x.title)+'\',\''+continuityEscape(x.details)+'\',\'completed\')">完成</button>'+
+        '<button class="btn btn-sm btn-history" onclick="showContinuityVersions(\'todo\','+x.id+')">看变化历史</button></div></div>'
     ).join('') || '<div class="summary-empty">现在没有需要继续处理的待办。完成或取消的事项不会一直占着这里。</div>';
 }
 function _applyContinuitySettingsState(settings) {
@@ -4066,23 +4076,26 @@ async function loadContinuityContextDashboard() {
     const total=document.getElementById('continuityTokenTotal');
     const bar=document.getElementById('continuityContextBar');
     const legend=document.getElementById('continuityContextLegend');
+    const miniBar=document.getElementById('continuityContextMiniBar');
+    const miniLegend=document.getElementById('continuityContextMiniLegend');
     const note=document.getElementById('continuityContextSourceNote');
+    const integrity=document.getElementById('continuityContextIntegrity');
     const flow=document.getElementById('continuityContextHashFlow');
     const usageBox=document.getElementById('continuityContextUsage');
-    if(!total||!bar||!legend||!note||!flow||!usageBox) return;
+    if(!total||!bar||!legend||!miniBar||!miniLegend||!note||!integrity||!flow||!usageBox) return;
     try {
         const data=await continuityJson('/api/outbound-diagnostic');
         const item=(data.items||[])[0];
         if(!item) {
             total.textContent=data.capture_enabled?'尚无记录':'诊断捕获未开启';
-            bar.innerHTML=''; legend.innerHTML=''; flow.textContent='';
+            bar.innerHTML=''; legend.innerHTML=''; miniBar.innerHTML=''; miniLegend.textContent='尚无上下文构成记录'; integrity.innerHTML=''; flow.textContent='';
             note.textContent=data.capture_enabled?'发送一条聊天消息后，这里会显示真实上游结构。':'请在设置中明确开启“捕获最终上游结构”；这里不会用示例数据填充。';
             usageBox.textContent='尚无 provider usage。';
             return;
         }
         const ledger=item.context_ledger||{};
         const categories=(ledger.categories||[]).filter(row=>Number(row.chars||0)>0);
-        const colors=['#c386a1','#a79ac2','#99b3a3','#d3b083','#9fb2c6','#c995af','#8da0ba','#b6a184'];
+        const colors=['#d98caa','#b9a7e8','#a7dcc6','#f4db86','#a9d6f2','#e8a9c0','#c9bdf2','#bce8d7'];
         const charTotal=categories.reduce((sum,row)=>sum+Number(row.chars||0),0)||1;
         bar.innerHTML=categories.map((row,index)=>
             '<span style="width:'+Math.max(1,Number(row.chars||0)/charTotal*100).toFixed(2)+'%;background:'+colors[index%colors.length]+'" title="'+continuityEscape(row.label)+'"></span>'
@@ -4090,6 +4103,8 @@ async function loadContinuityContextDashboard() {
         legend.innerHTML=categories.map((row,index)=>
             '<div class="continuity-context-row"><span><i class="continuity-context-dot" style="background:'+colors[index%colors.length]+'"></i>'+continuityEscape(row.label)+'</span><b>'+_continuityNumber(row.chars)+' 字</b></div>'
         ).join('');
+        miniBar.innerHTML=bar.innerHTML;
+        miniLegend.textContent=categories.slice(0,4).map(row=>row.label+' '+_continuityNumber(row.chars)+'字').join(' · ') || '尚无上下文构成记录';
         const usage=item.provider_usage||null;
         const promptTokens=usage?.prompt_tokens;
         total.innerHTML=promptTokens!==null&&promptTokens!==undefined
@@ -4102,13 +4117,26 @@ async function loadContinuityContextDashboard() {
                 ? '只按已知标记拆出部分来源，其余仍不可细分。'
                 : '本次没有可分类的客户端 System；以下仍展示实际发送链路。';
         const hashes=item.hash_chain||{};
+        const integrityRows=[
+            ['Gateway System Prompt',hashes.gateway_db_system_hash?'已加入':'无记录'],
+            ['客户端 System',hashes.captured_client_system_hash
+                ? (hashes.transmitted_client_system_hash?'已捕获 / 已透传':'已捕获 / 未透传')
+                : '本轮未捕获'],
+            ['合并基础 Prompt',hashes.merged_base_prompt_hash?'已生成':'无记录'],
+            ['最终 outbound messages',hashes.final_outbound_messages_hash?'已生成':'无记录'],
+            ['工具定义',hashes.tools_schema_hash?'已记录':'本轮没有或未记录'],
+        ];
+        integrity.innerHTML=integrityRows.map(([label,state])=>
+            '<div><span>'+continuityEscape(label)+'</span><b>'+continuityEscape(state)+'</b></div>'
+        ).join('');
         flow.textContent=[
-            'gateway DB system  '+(hashes.gateway_db_system_hash||'[无]'),
-            'captured client    '+(hashes.captured_client_system_hash||'[无]'),
-            'transmitted client '+(hashes.transmitted_client_system_hash||'[无]'),
-            'merged base        '+(hashes.merged_base_prompt_hash||'[无]'),
-            '→ outbound messages '+(hashes.final_outbound_messages_hash||'[无]'),
-            '→ outbound layout   '+(hashes.final_outbound_layout_hash||'[无]'),
+            'gateway_db_system_hash: '+(hashes.gateway_db_system_hash||'[无]'),
+            'captured_client_system_hash: '+(hashes.captured_client_system_hash||'[无]'),
+            'transmitted_client_system_hash: '+(hashes.transmitted_client_system_hash||'[无]'),
+            'merged_base_prompt_hash: '+(hashes.merged_base_prompt_hash||'[无]'),
+            'final_outbound_messages_hash: '+(hashes.final_outbound_messages_hash||'[无]'),
+            'final_outbound_layout_hash: '+(hashes.final_outbound_layout_hash||'[无]'),
+            'tools_schema_hash: '+(hashes.tools_schema_hash||'[无]'),
         ].join('\n');
         usageBox.textContent=usage
             ? [
@@ -4120,29 +4148,20 @@ async function loadContinuityContextDashboard() {
               ].join('\n')
             : 'provider 尚未返回 usage。\n\n'+(ledger.estimate_note||'页面估算不等于 provider Token。');
     } catch(e) {
-        total.textContent='读取失败'; bar.innerHTML=''; legend.innerHTML='';
+        total.textContent='读取失败'; bar.innerHTML=''; legend.innerHTML=''; miniBar.innerHTML=''; miniLegend.textContent='读取失败';
         note.textContent='无法读取最近上游诊断：'+e.message;
-        flow.textContent=''; usageBox.textContent='';
+        integrity.innerHTML=''; flow.textContent=''; usageBox.textContent='';
     }
 }
 async function saveContinuityQuickSettings() {
     const days=parseInt(document.getElementById('continuityQuickRecentDays')?.value||'2',10);
-    const payload={
-        CONTINUITY_CONTEXT_ENABLED:true,
-        CONTINUITY_RECENT_DAYS:days,
-        CONTINUITY_INCLUDE_TOPICS:true,
-        CONTINUITY_INCLUDE_TODOS:true,
-        DIARY_AUTO_SYNC_SUMMARY_ENABLED:true,
-        CONTINUITY_AUTO_ORGANIZE_ENABLED:true,
-        CONTINUITY_AUTO_POLL_MINUTES:1440
-    };
+    const payload={CONTINUITY_RECENT_DAYS:days};
     try {
         const resp=await fetch('/api/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
         const data=await resp.json();
         if(!resp.ok||data.error) throw new Error(data.detail||data.error||('HTTP '+resp.status));
-        _applyContinuitySettingsState(payload);
         const el=document.getElementById('continuityPreview');
-        if(el) el.textContent='已保存：摘要自动进入日历；Rora 每轮自动读取最近 '+days+' 天；话题池和待办每天增量整理一次。';
+        if(el) el.textContent='已保存：Rora 每轮读取最近 '+days+' 天；其他连续摘要与整理设置没有被改动。';
     } catch(e) {
         alert('连续摘要设置保存失败：'+e.message);
     }
@@ -4308,15 +4327,152 @@ async function executeSummaryDiaryImport() {
 
 let _settingsLoaded = false;
 let _modelList = [];
+let _activeSettingsGroup = 'home';
+
+const _SETTINGS_GROUP_LABELS = {
+    daily: '日常行为',
+    memory: '记忆与上下文',
+    client: '客户端兼容',
+    models: '模型与接口',
+    advanced: '高级 / 调试',
+    protection: '系统保护',
+};
+
+const _SETTINGS_MODULE_DESCRIPTIONS = {
+    '重要经历卡': '控制自动生成的检查时间与静默窗口。',
+    '重要经历回想': '控制经历卡是否召回以及最少间隔轮数。',
+    'Rora 主动消息': '控制主动消息的每日上限与出现节奏。',
+    '摘要异常提醒': '控制摘要连续失败后何时提醒。',
+    '连续摘要：Rora 平时自动读什么': '控制最近摘要、话题与待办的读取和整理。',
+    '生活感知（IO）': '分开控制外部状态的接收与聊天注入。',
+    '召回字符预算': '调整普通记忆与经历卡的共享上下文预算。',
+    '向量搜索': '配置向量检索接口、模型与维度。',
+    '搜索权重': '调整关键词、语义、重要度与时间权重。',
+    '记忆二次排序（可选）': '使用专用模型对候选记忆再排序。',
+    '让支持工具调用的客户端主动查记忆（MCP）': '控制只读记忆查询工具是否可用。',
+};
+
+function _settingsValue(id) {
+    const el = document.getElementById(id);
+    if (!el) return '';
+    if (el.type === 'checkbox') return el.checked;
+    if (el.tagName === 'SELECT') return el.selectedOptions[0]?.textContent?.trim() || el.value;
+    return String(el.value || '').trim();
+}
+
+function _settingsOnOff(id) {
+    return _settingsValue(id) ? '已开启' : '已关闭';
+}
+
+function _settingsModuleState(card) {
+    if (card.querySelector('#set-EXPERIENCE_CARD_AUTO_GENERATE')) return _settingsOnOff('set-EXPERIENCE_CARD_AUTO_GENERATE') + ' · ' + _settingsValue('set-EXPERIENCE_CARD_AUTO_POLL_MINUTES') + '检查';
+    if (card.querySelector('#set-EXPERIENCE_RECALL_ENABLED')) return _settingsOnOff('set-EXPERIENCE_RECALL_ENABLED') + ' · 成功召回至少间隔 ' + (_settingsValue('set-EXPERIENCE_RECALL_EVERY_ROUNDS') || '—') + ' 轮';
+    if (card.querySelector('#set-PUSH_TRIGGER_ENABLED')) return _settingsOnOff('set-PUSH_TRIGGER_ENABLED') + ' · 每日最多 ' + (_settingsValue('set-PUSH_MAX_PER_DAY') || '—') + ' 次';
+    if (card.querySelector('#set-SUMMARY_ALERTS_ENABLED')) return _settingsOnOff('set-SUMMARY_ALERTS_ENABLED') + ' · 连续失败 ' + (_settingsValue('set-SUMMARY_ALERT_AFTER_FAILURES') || '—') + ' 次后提醒';
+    if (card.querySelector('#set-CONTINUITY_CONTEXT_ENABLED')) return _settingsOnOff('set-CONTINUITY_CONTEXT_ENABLED') + ' · 最近 ' + (_settingsValue('set-CONTINUITY_RECENT_DAYS') || '0') + ' 天';
+    if (card.querySelector('#set-IO_CONTEXT_INGEST_ENABLED')) return _settingsOnOff('set-IO_CONTEXT_INGEST_ENABLED') + ' · ' + (_settingsValue('set-IO_CONTEXT_INGEST_INTERVAL_SECONDS') || '由设备决定');
+    if (card.querySelector('#set-SHARED_RECALL_BUDGET_ENABLED')) return _settingsOnOff('set-SHARED_RECALL_BUDGET_ENABLED') + ' · 总上限 ' + (_settingsValue('set-SHARED_RECALL_MAX_CHARS') || '0') + ' 字';
+    if (card.querySelector('#set-MEMORY_VECTOR_ENABLED')) return _settingsOnOff('set-MEMORY_VECTOR_ENABLED') + ' · ' + (_settingsValue('set-EMBEDDING_MODEL') || '未设置模型');
+    if (card.querySelector('#set-MEMORY_RERANK_ENABLED')) return _settingsOnOff('set-MEMORY_RERANK_ENABLED') + ' · ' + (_settingsValue('set-MEMORY_RERANK_MODEL') || '未设置排序模型');
+    if (card.querySelector('#set-MCP_READONLY_ENABLED')) return _settingsOnOff('set-MCP_READONLY_ENABLED') + ' · 只读查询';
+    if (card.querySelector('#set-MEMORY_HW_KEYWORD')) return '关键词 ' + (_settingsValue('set-MEMORY_HW_KEYWORD') || '—') + ' · 语义 ' + (_settingsValue('set-MEMORY_HW_SEMANTIC') || '—');
+    const checkbox = card.querySelector('input[type="checkbox"]');
+    const value = card.querySelector('select, input[type="number"], input[type="text"]');
+    if (checkbox) return (checkbox.checked ? '已开启' : '已关闭') + (value?.value ? ' · ' + String(value.value).slice(0, 32) : '');
+    if (value?.value) return '当前：' + String(value.value).slice(0, 38);
+    return '点击展开完整设置';
+}
+
+function _refreshSettingsModuleSummaries() {
+    document.querySelectorAll('.settings-module-card').forEach(card => {
+        const state = card.querySelector('.settings-module-state');
+        if (state) state.textContent = _settingsModuleState(card);
+    });
+}
+
+function _setSettingsModuleExpanded(card, expanded) {
+    const body = card.querySelector('.settings-module-body');
+    const toggle = card.querySelector('.settings-module-toggle');
+    if (!body || !toggle) return;
+    card.classList.toggle('settings-module-expanded', expanded);
+    body.hidden = !expanded;
+    toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+}
+
+function _prepareSettingsModules() {
+    if (document.getElementById('settingsModulesGrid')) return;
+    const section = document.getElementById('section-settings');
+    if (!section) return;
+    const cards = [...section.querySelectorAll(':scope > .settings-card')];
+    if (!cards.length) return;
+    const grid = document.createElement('div');
+    grid.id = 'settingsModulesGrid';
+    grid.className = 'settings-modules-grid';
+    section.insertBefore(grid, cards[0]);
+    cards.forEach(card => {
+        if (card.id === 'promptSafetyCard') {
+            card.classList.add('settings-module-static');
+            grid.appendChild(card);
+            return;
+        }
+        const heading = card.querySelector(':scope > .settings-group-title');
+        const title = heading?.textContent?.trim() || '设置模块';
+        const sourceDescription = card.querySelector(':scope > .section-desc')?.textContent?.trim();
+        const description = _SETTINGS_MODULE_DESCRIPTIONS[title]
+            || (sourceDescription ? sourceDescription.split(/[。！？]/)[0].slice(0, 52) + '。' : '点击展开完整设置。');
+        const nodes = [...card.childNodes].filter(node => node !== heading);
+        card.textContent = '';
+        card.classList.add('settings-module-card');
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'settings-module-toggle';
+        toggle.innerHTML = '<span class="settings-module-heading"><b></b><span class="settings-module-state"></span><small></small></span><span class="settings-module-chevron" aria-hidden="true">›</span>';
+        toggle.querySelector('b').textContent = title;
+        toggle.querySelector('small').textContent = description;
+        toggle.addEventListener('click', () => _setSettingsModuleExpanded(card, !card.classList.contains('settings-module-expanded')));
+        const body = document.createElement('div');
+        body.className = 'settings-module-body';
+        body.hidden = true;
+        nodes.forEach(node => body.appendChild(node));
+        card.append(toggle, body);
+        grid.appendChild(card);
+    });
+    grid.addEventListener('input', _refreshSettingsModuleSummaries);
+    grid.addEventListener('change', _refreshSettingsModuleSummaries);
+    _refreshSettingsModuleSummaries();
+}
+
+function switchSettingsGroup(group) {
+    _prepareSettingsModules();
+    _activeSettingsGroup = _SETTINGS_GROUP_LABELS[group] ? group : 'home';
+    const isHome = _activeSettingsGroup === 'home';
+    const home = document.getElementById('settingsCategoryHome');
+    const detailHeader = document.getElementById('settingsDetailHeader');
+    const saveBar = document.getElementById('settingsSaveBar');
+    const title = document.getElementById('settingsDetailTitle');
+    const select = document.getElementById('settingsCategorySelect');
+    if (home) home.hidden = !isHome;
+    if (detailHeader) detailHeader.hidden = isHome;
+    if (saveBar) saveBar.hidden = isHome;
+    if (title && !isHome) title.textContent = _SETTINGS_GROUP_LABELS[_activeSettingsGroup];
+    if (select && !isHome) select.value = _activeSettingsGroup;
+    document.querySelectorAll('[data-settings-group]').forEach(card => {
+        const groups = String(card.dataset.settingsGroup || '').split(/\s+/);
+        card.hidden = isHome || !groups.includes(_activeSettingsGroup);
+        if (!card.hidden && card.classList.contains('settings-module-card')) _setSettingsModuleExpanded(card, false);
+    });
+    _refreshSettingsModuleSummaries();
+    document.getElementById('section-settings')?.scrollIntoView({block: 'start'});
+}
 
 // 所有需要读写的字段 key（开源版：EMBEDDING_API_KEY + EMBEDDING_BASE_URL）
 const _SETTINGS_FIELDS = {
     str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING', 'MEMORY_RERANK_MODEL', 'MEMORY_QUERY_ALIASES_JSON',
           'CACHE_SUMMARY_MODEL', 'SUMMARY_API_BASE_URL', 'SUMMARY_API_KEY', 'CACHE_PARTITION_TRIGGER', 'EMBEDDING_API_KEY', 'EMBEDDING_BASE_URL', 'EMBEDDING_MODEL', 'REASONING_EFFORT',
          'role_display_user', 'role_display_assistant'],
-    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'EXPERIENCE_CARD_AUTO_SILENCE_MINUTES', 'EXPERIENCE_CARD_AUTO_POLL_MINUTES', 'EXPERIENCE_CARD_AUTO_BATCH_LIMIT', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'EXPERIENCE_RECALL_MAX_CARDS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS', 'IO_CONTEXT_CHAT_EVERY_ROUNDS', 'IO_CONTEXT_CHAT_MAX_CHARS', 'CONTINUITY_RECENT_DAYS', 'CONTINUITY_MAX_CHARS', 'CONTINUITY_AUTO_POLL_MINUTES', 'CONTINUITY_AUTO_SILENCE_MINUTES', 'CONTINUITY_AUTO_BATCH_LIMIT'],
+    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'PUSH_MAX_PER_DAY', 'PUSH_HARD_MINIMUM_MINUTES', 'PUSH_NORMAL_MIN_MINUTES', 'SUMMARY_ALERT_AFTER_FAILURES', 'SUMMARY_ALERT_COOLDOWN_HOURS', 'EXPERIENCE_CARD_AUTO_SILENCE_MINUTES', 'EXPERIENCE_CARD_AUTO_POLL_MINUTES', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'SHARED_RECALL_MAX_CHARS', 'SHARED_RECALL_CARD_MAX_CHARS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS', 'IO_CONTEXT_CHAT_EVERY_ROUNDS', 'IO_CONTEXT_CHAT_MAX_CHARS', 'CONTINUITY_RECENT_DAYS', 'CONTINUITY_MAX_CHARS', 'CONTINUITY_AUTO_POLL_MINUTES', 'CONTINUITY_AUTO_SILENCE_MINUTES'],
     float: ['MIN_SCORE_THRESHOLD'],
-    bool: ['MEMORY_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'PUSH_TRIGGER_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'CONTINUITY_CONTEXT_ENABLED', 'CONTINUITY_INCLUDE_TOPICS', 'CONTINUITY_INCLUDE_TODOS', 'DIARY_AUTO_SYNC_SUMMARY_ENABLED', 'CONTINUITY_AUTO_ORGANIZE_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
+    bool: ['MEMORY_ENABLED', 'MEMORY_EXTRACT_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'SHARED_RECALL_BUDGET_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'PUSH_TRIGGER_ENABLED', 'SUMMARY_ALERTS_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'CONTINUITY_CONTEXT_ENABLED', 'CONTINUITY_INCLUDE_TOPICS', 'CONTINUITY_INCLUDE_TODOS', 'DIARY_AUTO_SYNC_SUMMARY_ENABLED', 'CONTINUITY_AUTO_ORGANIZE_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
 };
@@ -4376,7 +4532,15 @@ async function loadSettings() {
         // 整数
         _SETTINGS_FIELDS.int.forEach(k => {
             const el = document.getElementById('set-' + k);
-            if (el) el.value = s[k];
+            if (el) {
+                if (el.tagName === 'SELECT' && ![...el.options].some(option => option.value === String(s[k]))) {
+                    const option = document.createElement('option');
+                    option.value = String(s[k]);
+                    option.textContent = String(s[k]) + ' 分钟（当前自定义值）';
+                    el.appendChild(option);
+                }
+                el.value = s[k];
+            }
         });
         // 浮点
         _SETTINGS_FIELDS.float.forEach(k => {
@@ -4408,6 +4572,7 @@ async function loadSettings() {
         // 加载模型列表（首次）
         if (!_settingsLoaded) loadModelList();
         _settingsLoaded = true;
+        _refreshSettingsModuleSummaries();
     } catch (e) {
         showSettingsMsg('error', '加载设置失败: ' + e.message);
     }
@@ -4613,7 +4778,7 @@ function preparePromptRollback(snapshotId) {
 async function loadPromptSnapshots() {
     const panel=document.getElementById('promptSnapshotsPanel');
     const list=document.getElementById('promptSnapshotList');
-    panel.style.display='block'; list.textContent='正在读取快照…';
+    panel.style.display='block'; panel.open=true; list.textContent='正在读取快照…';
     try {
         const resp=await fetch('/api/system-prompt/personality-core/snapshots?limit=20',{cache:'no-store'});
         const data=await resp.json();
@@ -4649,6 +4814,10 @@ async function rollbackPromptSnapshot() {
 
 async function saveSettings() {
     const btn = document.getElementById('save-settings-btn');
+    if (!_settingsLoaded) {
+        showSettingsMsg('error', '设置尚未加载完成，请稍后再保存。');
+        return;
+    }
     btn.disabled = true;
     btn.textContent = '保存中...';
 
@@ -4695,6 +4864,7 @@ async function saveSettings() {
             const msg = `已更新 ${data.updated?.length || 0} 项` +
                 (data.skipped?.length ? `，跳过 ${data.skipped.length} 项（未修改）` : '');
             showSettingsMsg('success', msg);
+            await loadSettings();
 
             const panel = document.getElementById('conv-detail-panel');
             if (panel && panel.style.display !== 'none' && convDetailSessionId) {

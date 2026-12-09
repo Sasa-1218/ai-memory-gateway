@@ -138,8 +138,15 @@ STATUS_PUSH_ENABLED = os.getenv("STATUS_PUSH_ENABLED", "false").lower() == "true
 # io 感知数据入口密钥：独立于聊天使用的 X-Gateway-Key
 IO_INGEST_SECRET = os.getenv("IO_INGEST_SECRET", "")
 IO_CONTEXT_INGEST_ENABLED = os.getenv("IO_CONTEXT_INGEST_ENABLED", "true").lower() == "true"
-# 0 = 不限频；>0 = 两批 IO 感知写入之间至少间隔 N 秒
-IO_CONTEXT_INGEST_INTERVAL_SECONDS = max(0, int(os.getenv("IO_CONTEXT_INGEST_INTERVAL_SECONDS", "0")))  # Dashboard-persisted value is normalized to daily
+# 0 = 由设备决定；>0 = 两批 IO 感知写入之间至少间隔 N 秒。
+# Dashboard 只提供这组人类可读档位，避免把任意秒数伪装成产品设置。
+IO_CONTEXT_INGEST_INTERVAL_OPTIONS = {0, 900, 3600, 21600, 43200, 86400}
+_io_ingest_interval_env = max(0, int(os.getenv("IO_CONTEXT_INGEST_INTERVAL_SECONDS", "0")))
+IO_CONTEXT_INGEST_INTERVAL_SECONDS = (
+    _io_ingest_interval_env
+    if _io_ingest_interval_env in IO_CONTEXT_INGEST_INTERVAL_OPTIONS
+    else 86400
+)
 # IO 入库与“进入聊天”完全分开；聊天注入默认关闭。
 IO_CONTEXT_CHAT_ENABLED = os.getenv("IO_CONTEXT_CHAT_ENABLED", "false").lower() == "true"
 IO_CONTEXT_CHAT_EVERY_ROUNDS = max(1, int(os.getenv("IO_CONTEXT_CHAT_EVERY_ROUNDS", "4")))
@@ -151,7 +158,7 @@ CONTINUITY_INCLUDE_TOPICS = os.getenv("CONTINUITY_INCLUDE_TOPICS", "true").lower
 CONTINUITY_INCLUDE_TODOS = os.getenv("CONTINUITY_INCLUDE_TODOS", "true").lower() == "true"
 DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "true").lower() == "true"
 CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "true").lower() == "true"
-CONTINUITY_AUTO_POLL_MINUTES = 1440  # fixed: one continuity organizer check per 24h
+CONTINUITY_AUTO_POLL_MINUTES = max(30, min(int(os.getenv("CONTINUITY_AUTO_POLL_MINUTES", "1440")), 10080))
 CONTINUITY_AUTO_SILENCE_MINUTES = max(10, min(int(os.getenv("CONTINUITY_AUTO_SILENCE_MINUTES", "180")), 1440))
 CONTINUITY_AUTO_BATCH_LIMIT = max(8, min(int(os.getenv("CONTINUITY_AUTO_BATCH_LIMIT", "80")), 300))
 
@@ -248,8 +255,8 @@ def get_memory_api_base_url() -> str:
 SUMMARY_API_BASE_URL = os.getenv("SUMMARY_API_BASE_URL", "")
 SUMMARY_API_KEY = os.getenv("SUMMARY_API_KEY", "")
 SUMMARY_ALERTS_ENABLED = os.getenv("SUMMARY_ALERTS_ENABLED", "true").lower() == "true"
-SUMMARY_ALERT_AFTER_FAILURES = max(1, int(os.getenv("SUMMARY_ALERT_AFTER_FAILURES", "2")))
-SUMMARY_ALERT_COOLDOWN_HOURS = max(1, int(os.getenv("SUMMARY_ALERT_COOLDOWN_HOURS", "6")))
+SUMMARY_ALERT_AFTER_FAILURES = max(1, min(int(os.getenv("SUMMARY_ALERT_AFTER_FAILURES", "2")), 10))
+SUMMARY_ALERT_COOLDOWN_HOURS = max(1, min(int(os.getenv("SUMMARY_ALERT_COOLDOWN_HOURS", "6")), 168))
 # 近期摘要总字符预算。超过后只折叠最旧部分，最近摘要保持原样；0=禁用自动折叠。
 CACHE_SUMMARY_BUDGET_CHARS = max(0, int(os.getenv("CACHE_SUMMARY_BUDGET_CHARS", "0")))
 SUMMARY_KEEP_RECENT = max(1, int(os.getenv("SUMMARY_KEEP_RECENT", "2")))
@@ -391,12 +398,17 @@ def _env_float(key: str, default: float) -> float:
         return default
 
 
-# 共同经历草稿自动生成：默认关闭，启用后仅在主 session 静默满 3 小时时处理新消息。
+# 共同经历草稿自动生成：默认关闭；静默时间和检查周期是产品偏好，
+# 单批处理上限仍是内部资源保护。
 EXPERIENCE_CARD_AUTO_GENERATE = os.getenv(
     "EXPERIENCE_CARD_AUTO_GENERATE", "false"
 ).lower() == "true"
-EXPERIENCE_CARD_AUTO_SILENCE_MINUTES = 180
-EXPERIENCE_CARD_AUTO_POLL_MINUTES = 1440
+EXPERIENCE_CARD_AUTO_SILENCE_MINUTES = max(
+    10, min(_env_int("EXPERIENCE_CARD_AUTO_SILENCE_MINUTES", 180), 1440)
+)
+EXPERIENCE_CARD_AUTO_POLL_MINUTES = max(
+    30, min(_env_int("EXPERIENCE_CARD_AUTO_POLL_MINUTES", 1440), 10080)
+)
 EXPERIENCE_CARD_AUTO_BATCH_LIMIT = 100
 
 # Approved-experience chat recall is optional; default is OFF.
@@ -432,9 +444,13 @@ def _shared_recall_budget_active() -> bool:
 
 # 主动推送配置
 PUSH_SECRET = os.getenv("PUSH_SECRET", "")
-PUSH_MAX_PER_DAY = _env_int("PUSH_MAX_PER_DAY", 7)
-PUSH_HARD_MINIMUM_MINUTES = 30
-PUSH_NORMAL_MIN_MINUTES = 120
+PUSH_MAX_PER_DAY = max(1, min(_env_int("PUSH_MAX_PER_DAY", 7), 20))
+PUSH_HARD_MINIMUM_MINUTES = max(
+    15, min(_env_int("PUSH_HARD_MINIMUM_MINUTES", 30), 1440)
+)
+PUSH_NORMAL_MIN_MINUTES = max(
+    30, min(_env_int("PUSH_NORMAL_MIN_MINUTES", 120), 2880)
+)
 PUSH_NORMAL_JITTER_MINUTES = 90
 PUSH_DECISION_NORMAL_COOLDOWN_MINUTES = _env_int("PUSH_DECISION_NORMAL_COOLDOWN_MINUTES", 30)
 PUSH_DECISION_SKIP_COOLDOWN_MINUTES = (
@@ -586,6 +602,51 @@ async def _initialize_missing_continuity_defaults(db_cfg: dict) -> list[str]:
     return initialized
 
 
+def _restore_dashboard_product_settings(db_cfg: dict) -> list[str]:
+    """Restore user-facing product policy values and their cross-field invariants."""
+    converters = {
+        "MEMORY_EXTRACT_ENABLED": lambda v: _parse_bool(v),
+        "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
+        "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+        "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
+        "SHARED_RECALL_BUDGET_ENABLED": lambda v: _parse_bool(v),
+        "SHARED_RECALL_MAX_CHARS": lambda v: max(0, min(int(v), 30000)),
+        "SHARED_RECALL_CARD_MAX_CHARS": lambda v: max(0, min(int(v), 600)),
+        "PUSH_TRIGGER_ENABLED": lambda v: _parse_bool(v),
+        "PUSH_MAX_PER_DAY": lambda v: max(1, min(int(v), 20)),
+        "PUSH_HARD_MINIMUM_MINUTES": lambda v: max(15, min(int(v), 1440)),
+        "PUSH_NORMAL_MIN_MINUTES": lambda v: max(30, min(int(v), 2880)),
+        "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: (
+            int(v) if int(v) in IO_CONTEXT_INGEST_INTERVAL_OPTIONS else 86400
+        ),
+        "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
+        "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+        "SUMMARY_ALERTS_ENABLED": lambda v: _parse_bool(v),
+        "SUMMARY_ALERT_AFTER_FAILURES": lambda v: max(1, min(int(v), 10)),
+        "SUMMARY_ALERT_COOLDOWN_HOURS": lambda v: max(1, min(int(v), 168)),
+    }
+    restored = []
+    for key, converter in converters.items():
+        value = db_cfg.get(key)
+        if value is None or value == "":
+            continue
+        globals()[key] = converter(value)
+        restored.append(key)
+
+    globals()["PUSH_NORMAL_MIN_MINUTES"] = max(
+        PUSH_HARD_MINIMUM_MINUTES, PUSH_NORMAL_MIN_MINUTES
+    )
+    globals()["SHARED_RECALL_CARD_MAX_CHARS"] = max(
+        0,
+        min(
+            SHARED_RECALL_CARD_MAX_CHARS,
+            600,
+            SHARED_RECALL_MAX_CHARS // 5,
+        ),
+    )
+    return restored
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用启动时初始化数据库，关闭时断开连接"""
@@ -622,9 +683,10 @@ async def lifespan(app: FastAPI):
                         "MEMORY_API_THINKING": str,
                         "MEMORY_ENABLED": lambda v: _parse_bool(v),
                         "MAX_MEMORIES_INJECT": int, "MEMORY_EXTRACT_INTERVAL": int,
+                        "MEMORY_EXTRACT_ENABLED": lambda v: _parse_bool(v),
                         "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
-                        "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: 180,
-                        "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: 1440,
+                        "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+                        "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
                         "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: 100,
                         "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
                         "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
@@ -648,10 +710,13 @@ async def lifespan(app: FastAPI):
                         "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
                         "CHAT_API_ENABLED": lambda v: _parse_bool(v),
                         "PUSH_TRIGGER_ENABLED": lambda v: _parse_bool(v),
+                        "PUSH_MAX_PER_DAY": lambda v: max(1, min(int(v), 20)),
+                        "PUSH_HARD_MINIMUM_MINUTES": lambda v: max(15, min(int(v), 1440)),
+                        "PUSH_NORMAL_MIN_MINUTES": lambda v: max(30, min(int(v), 2880)),
                         "HEALTH_PUSH_ENABLED": lambda v: _parse_bool(v),
                         "STATUS_PUSH_ENABLED": lambda v: _parse_bool(v),
                         "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
-                        "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: 86400,
+                        "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: int(v) if int(v) in IO_CONTEXT_INGEST_INTERVAL_OPTIONS else 86400,
                         "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
                         "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
                         "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
@@ -662,12 +727,15 @@ async def lifespan(app: FastAPI):
                         "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
                         "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
                         "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
-                        "CONTINUITY_AUTO_POLL_MINUTES": lambda v: 1440,
+                        "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
                         "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
                         "CONTINUITY_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 300)),
                         "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
                         "OUTBOUND_DIAGNOSTIC_CAPTURE": lambda v: _parse_bool(v),
                         "SUMMARY_API_BASE_URL": str, "SUMMARY_API_KEY": str,
+                        "SUMMARY_ALERTS_ENABLED": lambda v: _parse_bool(v),
+                        "SUMMARY_ALERT_AFTER_FAILURES": lambda v: max(1, min(int(v), 10)),
+                        "SUMMARY_ALERT_COOLDOWN_HOURS": lambda v: max(1, min(int(v), 168)),
                         "CACHE_SUMMARY_BUDGET_CHARS": int, "SUMMARY_KEEP_RECENT": int,
                         "FORCE_STREAM": lambda v: _parse_bool(v),
                         "REASONING_EFFORT": str,
@@ -698,6 +766,8 @@ async def lifespan(app: FastAPI):
                         elif key in _RESTORE_DB:
                             setattr(_db_module, key, _RESTORE_DB[key](val))
                             restored.append(key)
+                    restored.extend(_restore_dashboard_product_settings(db_cfg))
+                    restored = list(dict.fromkeys(restored))
                     if restored:
                         print(f"🔄 从数据库恢复 {len(restored)} 项面板配置: {', '.join(restored)}")
             except Exception as e:
@@ -2708,13 +2778,14 @@ async def _get_last_delivered_shadow_push_at(session_id: str) -> datetime | None
 
 
 def _stable_push_target_minutes(session_id: str, last_delivered_at: datetime | None) -> int:
+    normal_minimum = max(PUSH_HARD_MINIMUM_MINUTES, PUSH_NORMAL_MIN_MINUTES)
     if not last_delivered_at:
-        return PUSH_NORMAL_MIN_MINUTES
+        return normal_minimum
     delivered_utc = _to_utc(last_delivered_at)
     seed = f"{session_id}:{delivered_utc.isoformat() if delivered_utc else ''}"
     digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()
     jitter = int(digest[:8], 16) % (PUSH_NORMAL_JITTER_MINUTES + 1)
-    return PUSH_NORMAL_MIN_MINUTES + jitter
+    return normal_minimum + jitter
 
 
 def _build_push_timing_state(
@@ -8809,12 +8880,34 @@ async def get_settings():
     try:
         db = await get_all_gateway_config()
 
+        def configured(key: str, fallback):
+            """Keep intentional false/zero values; only fall back for missing/empty rows."""
+            value = db.get(key)
+            return fallback if value is None or value == "" else value
+
         # --- 基础连接 ---
         api_key_raw = db.get("API_KEY") or API_KEY
         embedding_key_raw = db.get("EMBEDDING_API_KEY") or _db_module.EMBEDDING_API_KEY
 
         memory_key_raw = db.get("MEMORY_API_KEY") or MEMORY_API_KEY
         summary_key_raw = db.get("SUMMARY_API_KEY") or SUMMARY_API_KEY
+        push_hard_minutes = max(15, min(int(
+            configured("PUSH_HARD_MINIMUM_MINUTES", PUSH_HARD_MINIMUM_MINUTES)
+        ), 1440))
+        push_normal_minutes = max(push_hard_minutes, max(30, min(int(
+            configured("PUSH_NORMAL_MIN_MINUTES", PUSH_NORMAL_MIN_MINUTES)
+        ), 2880)))
+        io_ingest_interval = int(
+            configured("IO_CONTEXT_INGEST_INTERVAL_SECONDS", IO_CONTEXT_INGEST_INTERVAL_SECONDS)
+        )
+        if io_ingest_interval not in IO_CONTEXT_INGEST_INTERVAL_OPTIONS:
+            io_ingest_interval = 86400
+        shared_recall_max_chars = max(0, min(int(
+            configured("SHARED_RECALL_MAX_CHARS", SHARED_RECALL_MAX_CHARS)
+        ), 30000))
+        shared_recall_card_max_chars = max(0, min(int(
+            configured("SHARED_RECALL_CARD_MAX_CHARS", SHARED_RECALL_CARD_MAX_CHARS)
+        ), 600, shared_recall_max_chars // 5))
 
 
         settings = {
@@ -8832,9 +8925,10 @@ async def get_settings():
             "MAX_MEMORIES_INJECT":     int(db.get("MAX_MEMORIES_INJECT") or MAX_MEMORIES_INJECT),
             "MIN_SCORE_THRESHOLD":     float(db.get("MIN_SCORE_THRESHOLD") or _db_module.MIN_SCORE_THRESHOLD),
             "MEMORY_EXTRACT_INTERVAL": int(db.get("MEMORY_EXTRACT_INTERVAL") or MEMORY_EXTRACT_INTERVAL),
+            "MEMORY_EXTRACT_ENABLED": _parse_bool(db.get("MEMORY_EXTRACT_ENABLED"), MEMORY_EXTRACT_ENABLED),
             "EXPERIENCE_CARD_AUTO_GENERATE": _parse_bool(db.get("EXPERIENCE_CARD_AUTO_GENERATE"), EXPERIENCE_CARD_AUTO_GENERATE),
-            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": int(db.get("EXPERIENCE_CARD_AUTO_SILENCE_MINUTES") or EXPERIENCE_CARD_AUTO_SILENCE_MINUTES),
-            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": int(db.get("EXPERIENCE_CARD_AUTO_POLL_MINUTES") or EXPERIENCE_CARD_AUTO_POLL_MINUTES),
+            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": max(10, min(int(db.get("EXPERIENCE_CARD_AUTO_SILENCE_MINUTES") or EXPERIENCE_CARD_AUTO_SILENCE_MINUTES), 1440)),
+            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": max(30, min(int(db.get("EXPERIENCE_CARD_AUTO_POLL_MINUTES") or EXPERIENCE_CARD_AUTO_POLL_MINUTES), 10080)),
             "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": int(db.get("EXPERIENCE_CARD_AUTO_BATCH_LIMIT") or EXPERIENCE_CARD_AUTO_BATCH_LIMIT),
             "MEMORY_DEDUP_ENABLED": _parse_bool(db.get("MEMORY_DEDUP_ENABLED"), MEMORY_DEDUP_ENABLED),
             "MEMORY_RERANK_ENABLED": _parse_bool(db.get("MEMORY_RERANK_ENABLED"), MEMORY_RERANK_ENABLED),
@@ -8842,8 +8936,8 @@ async def get_settings():
             "MEMORY_RERANK_MODEL": db.get("MEMORY_RERANK_MODEL") or MEMORY_RERANK_MODEL,
             "MEMORY_PINNED_ENABLED": _parse_bool(db.get("MEMORY_PINNED_ENABLED"), MEMORY_PINNED_ENABLED),
             "SHARED_RECALL_BUDGET_ENABLED": _parse_bool(db.get("SHARED_RECALL_BUDGET_ENABLED"), SHARED_RECALL_BUDGET_ENABLED),
-            "SHARED_RECALL_MAX_CHARS": int(db.get("SHARED_RECALL_MAX_CHARS") or SHARED_RECALL_MAX_CHARS),
-            "SHARED_RECALL_CARD_MAX_CHARS": int(db.get("SHARED_RECALL_CARD_MAX_CHARS") or SHARED_RECALL_CARD_MAX_CHARS),
+            "SHARED_RECALL_MAX_CHARS": shared_recall_max_chars,
+            "SHARED_RECALL_CARD_MAX_CHARS": shared_recall_card_max_chars,
             "MCP_READONLY_ENABLED": _parse_bool(db.get("MCP_READONLY_ENABLED"), MCP_READONLY_ENABLED),
             "EXPERIENCE_RECALL_ENABLED": _parse_bool(db.get("EXPERIENCE_RECALL_ENABLED"), EXPERIENCE_RECALL_ENABLED),
             "EXPERIENCE_RECALL_EVERY_ROUNDS": int(db.get("EXPERIENCE_RECALL_EVERY_ROUNDS") or EXPERIENCE_RECALL_EVERY_ROUNDS),
@@ -8861,10 +8955,13 @@ async def get_settings():
             "CLIENT_SYSTEM_CAPTURE": _parse_bool(db.get("CLIENT_SYSTEM_CAPTURE"), CLIENT_SYSTEM_CAPTURE),
             "CHAT_API_ENABLED": _parse_bool(db.get("CHAT_API_ENABLED"), CHAT_API_ENABLED),
             "PUSH_TRIGGER_ENABLED": _parse_bool(db.get("PUSH_TRIGGER_ENABLED"), PUSH_TRIGGER_ENABLED),
+            "PUSH_MAX_PER_DAY": max(1, min(int(db.get("PUSH_MAX_PER_DAY") or PUSH_MAX_PER_DAY), 20)),
+            "PUSH_HARD_MINIMUM_MINUTES": push_hard_minutes,
+            "PUSH_NORMAL_MIN_MINUTES": push_normal_minutes,
             "HEALTH_PUSH_ENABLED": _parse_bool(db.get("HEALTH_PUSH_ENABLED"), HEALTH_PUSH_ENABLED),
             "STATUS_PUSH_ENABLED": _parse_bool(db.get("STATUS_PUSH_ENABLED"), STATUS_PUSH_ENABLED),
             "IO_CONTEXT_INGEST_ENABLED": _parse_bool(db.get("IO_CONTEXT_INGEST_ENABLED"), IO_CONTEXT_INGEST_ENABLED),
-            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": 86400,
+            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": io_ingest_interval,
             "IO_CONTEXT_CHAT_ENABLED": _parse_bool(db.get("IO_CONTEXT_CHAT_ENABLED"), IO_CONTEXT_CHAT_ENABLED),
             "IO_CONTEXT_CHAT_EVERY_ROUNDS": int(db.get("IO_CONTEXT_CHAT_EVERY_ROUNDS") or IO_CONTEXT_CHAT_EVERY_ROUNDS),
             "IO_CONTEXT_CHAT_MAX_CHARS": int(db.get("IO_CONTEXT_CHAT_MAX_CHARS") or IO_CONTEXT_CHAT_MAX_CHARS),
@@ -8875,7 +8972,7 @@ async def get_settings():
             "CONTINUITY_INCLUDE_TODOS": _parse_bool(db.get("CONTINUITY_INCLUDE_TODOS"), CONTINUITY_INCLUDE_TODOS),
             "DIARY_AUTO_SYNC_SUMMARY_ENABLED": _parse_bool(db.get("DIARY_AUTO_SYNC_SUMMARY_ENABLED"), DIARY_AUTO_SYNC_SUMMARY_ENABLED),
             "CONTINUITY_AUTO_ORGANIZE_ENABLED": _parse_bool(db.get("CONTINUITY_AUTO_ORGANIZE_ENABLED"), CONTINUITY_AUTO_ORGANIZE_ENABLED),
-            "CONTINUITY_AUTO_POLL_MINUTES": 1440,
+            "CONTINUITY_AUTO_POLL_MINUTES": max(30, min(int(db.get("CONTINUITY_AUTO_POLL_MINUTES") or CONTINUITY_AUTO_POLL_MINUTES), 10080)),
             "CONTINUITY_AUTO_SILENCE_MINUTES": int(db.get("CONTINUITY_AUTO_SILENCE_MINUTES") or CONTINUITY_AUTO_SILENCE_MINUTES),
             "CONTINUITY_AUTO_BATCH_LIMIT": int(db.get("CONTINUITY_AUTO_BATCH_LIMIT") or CONTINUITY_AUTO_BATCH_LIMIT),
             "SHADOW_MIND_RULES_ENABLED": _parse_bool(db.get("SHADOW_MIND_RULES_ENABLED"), SHADOW_MIND_RULES_ENABLED),
@@ -8883,6 +8980,9 @@ async def get_settings():
             "CACHE_SUMMARY_MODEL":     db.get("CACHE_SUMMARY_MODEL") or str(CACHE_SUMMARY_MODEL),
             "SUMMARY_API_BASE_URL":    db.get("SUMMARY_API_BASE_URL") or str(SUMMARY_API_BASE_URL),
             "SUMMARY_API_KEY":         _mask_key(summary_key_raw),
+            "SUMMARY_ALERTS_ENABLED": _parse_bool(db.get("SUMMARY_ALERTS_ENABLED"), SUMMARY_ALERTS_ENABLED),
+            "SUMMARY_ALERT_AFTER_FAILURES": max(1, min(int(db.get("SUMMARY_ALERT_AFTER_FAILURES") or SUMMARY_ALERT_AFTER_FAILURES), 10)),
+            "SUMMARY_ALERT_COOLDOWN_HOURS": max(1, min(int(db.get("SUMMARY_ALERT_COOLDOWN_HOURS") or SUMMARY_ALERT_COOLDOWN_HOURS), 168)),
             "CACHE_SUMMARY_BUDGET_CHARS": int(db.get("CACHE_SUMMARY_BUDGET_CHARS") or CACHE_SUMMARY_BUDGET_CHARS),
             "SUMMARY_KEEP_RECENT":        int(db.get("SUMMARY_KEEP_RECENT") or SUMMARY_KEEP_RECENT),
 
@@ -8968,9 +9068,10 @@ async def save_settings(request: Request):
             "MEMORY_ENABLED":        lambda v: _parse_bool(v),
             "MAX_MEMORIES_INJECT":   int,
             "MEMORY_EXTRACT_INTERVAL": int,
+            "MEMORY_EXTRACT_ENABLED": lambda v: _parse_bool(v),
             "EXPERIENCE_CARD_AUTO_GENERATE": lambda v: _parse_bool(v),
-            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: 180,
-            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: 1440,
+            "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+            "EXPERIENCE_CARD_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
             "EXPERIENCE_CARD_AUTO_BATCH_LIMIT": lambda v: 100,
             "MEMORY_DEDUP_ENABLED": lambda v: _parse_bool(v),
             "MEMORY_RERANK_ENABLED": lambda v: _parse_bool(v),
@@ -8995,10 +9096,13 @@ async def save_settings(request: Request):
             "CLIENT_SYSTEM_CAPTURE": lambda v: _parse_bool(v),
             "CHAT_API_ENABLED": lambda v: _parse_bool(v),
             "PUSH_TRIGGER_ENABLED": lambda v: _parse_bool(v),
+            "PUSH_MAX_PER_DAY": lambda v: max(1, min(int(v), 20)),
+            "PUSH_HARD_MINIMUM_MINUTES": lambda v: max(15, min(int(v), 1440)),
+            "PUSH_NORMAL_MIN_MINUTES": lambda v: max(30, min(int(v), 2880)),
             "HEALTH_PUSH_ENABLED": lambda v: _parse_bool(v),
             "STATUS_PUSH_ENABLED": lambda v: _parse_bool(v),
             "IO_CONTEXT_INGEST_ENABLED": lambda v: _parse_bool(v),
-            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: 86400,
+            "IO_CONTEXT_INGEST_INTERVAL_SECONDS": lambda v: int(v) if int(v) in IO_CONTEXT_INGEST_INTERVAL_OPTIONS else 86400,
             "IO_CONTEXT_CHAT_ENABLED": lambda v: _parse_bool(v),
             "IO_CONTEXT_CHAT_EVERY_ROUNDS": lambda v: max(1, min(int(v), 100)),
             "IO_CONTEXT_CHAT_MAX_CHARS": lambda v: max(200, min(int(v), 4000)),
@@ -9009,7 +9113,7 @@ async def save_settings(request: Request):
             "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
             "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
             "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
-            "CONTINUITY_AUTO_POLL_MINUTES": lambda v: 1440,
+            "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
             "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
             "CONTINUITY_AUTO_BATCH_LIMIT": lambda v: max(8, min(int(v), 300)),
             "SHADOW_MIND_RULES_ENABLED": lambda v: _parse_bool(v),
@@ -9017,6 +9121,9 @@ async def save_settings(request: Request):
             "CACHE_SUMMARY_MODEL":   str,
             "SUMMARY_API_BASE_URL":  str,
             "SUMMARY_API_KEY":       str,
+            "SUMMARY_ALERTS_ENABLED": lambda v: _parse_bool(v),
+            "SUMMARY_ALERT_AFTER_FAILURES": lambda v: max(1, min(int(v), 10)),
+            "SUMMARY_ALERT_COOLDOWN_HOURS": lambda v: max(1, min(int(v), 168)),
             "CACHE_SUMMARY_BUDGET_CHARS": int,
             "SUMMARY_KEEP_RECENT":      int,
             "FORCE_STREAM":          lambda v: _parse_bool(v),
@@ -9040,9 +9147,36 @@ async def save_settings(request: Request):
 
         # 只存 os.environ 的变量
         _ENV_ONLY = {}
+        # Dashboard-only presentation preferences: persist without a module global.
+        _CONFIG_ONLY = {
+            "role_display_user": str,
+            "role_display_assistant": str,
+        }
 
         # 打码字段
         _MASKED_KEYS = {"API_KEY", "EMBEDDING_API_KEY", "MEMORY_API_KEY", "SUMMARY_API_KEY"}
+
+        # The normal cadence cannot be shorter than the hard anti-spam interval.
+        # Normalize the submitted pair before persisting so GET, runtime behavior,
+        # and restart restoration all report the same effective value.
+        if "PUSH_HARD_MINIMUM_MINUTES" in data or "PUSH_NORMAL_MIN_MINUTES" in data:
+            submitted_hard = max(15, min(int(
+                data.get("PUSH_HARD_MINIMUM_MINUTES", PUSH_HARD_MINIMUM_MINUTES)
+            ), 1440))
+            submitted_normal = max(30, min(int(
+                data.get("PUSH_NORMAL_MIN_MINUTES", PUSH_NORMAL_MIN_MINUTES)
+            ), 2880))
+            data["PUSH_HARD_MINIMUM_MINUTES"] = submitted_hard
+            data["PUSH_NORMAL_MIN_MINUTES"] = max(submitted_hard, submitted_normal)
+        if "SHARED_RECALL_MAX_CHARS" in data or "SHARED_RECALL_CARD_MAX_CHARS" in data:
+            submitted_recall_budget = max(0, min(int(
+                data.get("SHARED_RECALL_MAX_CHARS", SHARED_RECALL_MAX_CHARS)
+            ), 30000))
+            submitted_card_budget = max(0, min(int(
+                data.get("SHARED_RECALL_CARD_MAX_CHARS", SHARED_RECALL_CARD_MAX_CHARS)
+            ), 600, submitted_recall_budget // 5))
+            data["SHARED_RECALL_MAX_CHARS"] = submitted_recall_budget
+            data["SHARED_RECALL_CARD_MAX_CHARS"] = submitted_card_budget
 
         for key, value in data.items():
             # --- 打码字段特殊处理 ---
@@ -9080,14 +9214,11 @@ async def save_settings(request: Request):
                 except (ValueError, TypeError) as exc:
                     raise HTTPException(status_code=400, detail=f"invalid_alias_dictionary: {exc}")
                 value = raw
-            if key == "EXPERIENCE_RECALL_MAX_CARDS":
-                value = 1
-            await set_gateway_config(key, str(value))
-
             if key in _MAIN_VARS:
                 typed_value = _MAIN_VARS[key](value)
+                await set_gateway_config(key, str(typed_value))
                 globals()[key] = typed_value
-                os.environ[key] = str(value)
+                os.environ[key] = str(typed_value)
                 if key in {"MEMORY_API_BASE_URL", "MEMORY_API_KEY", "MEMORY_MODEL", "MEMORY_API_THINKING"}:
                     import memory_extractor as _me_mod
                     setattr(_me_mod, key, str(typed_value))
@@ -9099,16 +9230,23 @@ async def save_settings(request: Request):
 
             elif key in _DB_VARS:
                 typed_value = _DB_VARS[key](value)
+                await set_gateway_config(key, str(typed_value))
                 setattr(_db_module, key, typed_value)
-                os.environ[key] = str(value)
+                os.environ[key] = str(typed_value)
                 updated.append(key)
                 print(f"[settings] {key} = {typed_value} (database)")
 
             elif key in _ENV_ONLY:
                 typed_value = _ENV_ONLY[key](value)
+                await set_gateway_config(key, str(typed_value))
                 os.environ[key] = str(typed_value)
                 updated.append(key)
                 print(f"[settings] {key} = {typed_value} (env)")
+
+            elif key in _CONFIG_ONLY:
+                typed_value = _CONFIG_ONLY[key](value)
+                await set_gateway_config(key, str(typed_value))
+                updated.append(key)
 
             else:
                 skipped.append(key)
