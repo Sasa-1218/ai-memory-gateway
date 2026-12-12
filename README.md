@@ -1,5 +1,16 @@
 # 🧸 AI Memory Gateway
 
+## ⚠️ 当前项目状态入口
+
+本 README 包含项目长期通用说明和早期部署示例；**Sasa 当前生产状态、执行限制和最新产品要求不要从 README 推断。** 当前执行者必须先读：
+
+- [`CURRENT_STATE.md`](CURRENT_STATE.md) — 当前真实状态与回滚/开发入口
+- [`docs/rora-product-spec-2026-12-12.md`](docs/rora-product-spec-2026-12-12.md) — 当前 Dashboard / 摘要 / 日记 / 信息卡 / 待办 / IO 产品规格
+- 最新 `docs/HANDOFF-YYYY-MM-DD.md` — 当前执行交接
+
+带日期的旧 roadmap / handoff / audit 是历史快照；与上述当前文档冲突时不得继续沿用旧决策。
+
+
 **让你的 AI 拥有长期记忆。**
 
 一个轻量级转发网关，在你和 LLM 之间加一层记忆系统。支持任何 OpenAI 兼容客户端（Kelivo、ChatBox、NextChat 等）和任何 LLM 服务商（OpenRouter、OpenAI、本地 Ollama 等）。
@@ -10,14 +21,14 @@ Give your AI long-term memory. A lightweight proxy gateway that adds a memory la
 
 ## ✨ 功能
 
-- **自定义人设** — 把你的 system prompt 写在 `system_prompt.txt`，每次对话自动注入
+- **自定义人设** — 当前生产以数据库 `gateway_config.systemPrompt` 为正式 Prompt 真源；`system_prompt.txt` 仅在数据库缺失 Prompt 时作为 fallback
 - **长期记忆** — 自动从对话中提取关键信息，下次聊天时自动回忆相关内容
 - **三层记忆架构** — 碎片（自动提取的原始记忆）→ 事件（整理合并后的完整事件）→ 核心（手动标记的重要记忆），支持 AI 自动整理、手动合并、撤回合并、查看合并来源
 - **分区缓存** — 自动管理对话上下文，通过 A/B 区轮转 + 摘要压缩，利用 prompt caching 大幅节省 token 费用。兼容 tool 调用消息
 - **对话线管理** — 固定 session ID 实现跨平台对话衔接，支持多对话线切换、摘要编辑
 - **对话记录** — 浏览、搜索、批量管理历史对话，支持 session 合并
 - **Token 统计** — 自动记录每次对话的 token 消耗，按 session 汇总显示
-- **全端点鉴权** — 设置 `GATEWAY_SECRET` 环境变量后，所有 API 端点需要携带密钥。Dashboard 通过 URL 参数传递密钥，自动注入后续请求
+- **客户端与 Dashboard 分离鉴权** — OpenAI-compatible 客户端使用 `X-Gateway-Key` 或兼容的 Bearer key；当前生产 Dashboard 由 Cloudflare Access 保护，不能再按旧的 URL query key 说明操作
 - **预置记忆** — 把你想让 AI "一开始就知道"的事情批量导入
 - **兼容性强** — 支持所有 OpenAI 格式的客户端和 API 服务商
 - **记忆向量搜索（可选）** — 关键词 + 语义向量四维混合搜索，说"过年"能搜到"春节"。支持 OpenAI 兼容的 Embedding API
@@ -26,9 +37,11 @@ Give your AI long-term memory. A lightweight proxy gateway that adds a memory la
 
 ## 📚 设计文档
 
-- [主动推送系统设计](docs/proactive-push-design.md)
+- [当前产品规格（2026-12-12）](docs/rora-product-spec-2026-12-12.md)
 - [记忆系统设计](docs/memory-design.md)
-注意：主动推送的调度由外部 cron 服务管理，不会随代码部署而自动更改。
+- [主动推送历史设计](docs/proactive-push-design.md) — 当前旧 Shadow Push 已暂停，不代表最终主动消息产品
+
+当前生产/开发状态请以 `CURRENT_STATE.md` 为准。
 
 ## 🛰️ 运维与监控
 
@@ -138,7 +151,7 @@ Give your AI long-term memory. A lightweight proxy gateway that adds a memory la
 
 打开 `https://你的网关地址/dashboard` 可以查看所有记忆，支持搜索、编辑内容、调整权重、单条删除和批量删除，以及导入/导出备份。
 
-> 💡 如果设置了 `GATEWAY_SECRET`，访问地址变为 `https://你的网关地址/dashboard?gateway_key=你的密钥`。客户端请求头需加 `X-Gateway-Key: 你的密钥`。
+> 💡 当前 Sasa 生产部署中，Dashboard 使用 Cloudflare Access；客户端请求使用 `X-Gateway-Key` 或兼容的 `Authorization: Bearer <key>`。不要再把 Gateway secret 放进 Dashboard URL。
 
 ### 第三阶段：分区缓存（省 token 费）
 
