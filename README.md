@@ -6,6 +6,7 @@
 
 - [`CURRENT_STATE.md`](CURRENT_STATE.md) — 当前真实状态与回滚/开发入口
 - [`docs/rora-product-spec-2026-12-12.md`](docs/rora-product-spec-2026-12-12.md) — 当前 Dashboard / 摘要 / 日记 / 信息卡 / 待办 / IO 产品规格
+- [`docs/dashboard-ui-interaction-spec-2026-12-12.md`](docs/dashboard-ui-interaction-spec-2026-12-12.md) — 当前 UI、响应式、交互与流畅性验收规格
 - 最新 `docs/HANDOFF-YYYY-MM-DD.md` — 当前执行交接
 
 带日期的旧 roadmap / handoff / audit 是历史快照；与上述当前文档冲突时不得继续沿用旧决策。
