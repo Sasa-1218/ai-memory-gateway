@@ -10,11 +10,15 @@
 - 2026-12-12 开始本轮文档收口前，远端代码 HEAD：`cac2172154e2f6a9f35a13d9beb9641030ec932d`
 - `cac217...` 已经实际部署到 production；Codex 曾确认运行容器 `f1e9cfc04593`。
 - 当前用户结论：**cac217 的核心代码已经上线，但 Dashboard / Continuity / IO / 设置中心产品验收不通过。**
-- 用户准备把 production **仅回滚代码/镜像**到旧稳定版本：
+- 用户于 2026-12-12 已明确确认 production **仅回滚代码/镜像**到旧稳定版本：
   `8d6fee6f902af669007b1430a0b7399d848e437a`
-- 回滚尚未在本文更新时确认完成；执行者必须先核实实际 production revision，再继续。
+- 该回滚状态目前来自用户确认；下一执行者开始工作时只需做一次服务器侧 revision 核对，不得因此重新跑完整部署审计。
+- **重要：8d6fee6... 只是当前 production 稳定回退版本，不是下一版开发代码基线。**
+- 下一版功能开发必须继续基于 `cac2172154e2f6a9f35a13d9beb9641030ec932d` 的业务代码成果修改，不能从 8d6 重新建设。
+- 当前远端分支在 `cac217...` 之后的提交均为 docs-only；因此新开发分支应从当前远端 HEAD 建立以保留最新文档，但其业务代码树必须先核实与 `cac217...` 完全一致，然后在该代码上继续修改。
 - 本轮新增的权威产品规格：
-  `docs/rora-product-spec-2026-12-12.md`
+  - `docs/rora-product-spec-2026-12-12.md`
+  - `docs/dashboard-ui-interaction-spec-2026-12-12.md`
 
 ## 2. 2026-12-11/12 部署事实
 
@@ -219,10 +223,10 @@
 
 1. 先核实实际 production revision、客户端聊天恢复情况和数据库/Prompt/summary 基线。
 2. 不重新做已完成的 baseline、secret history、候选测试。
-3. 从合适的真实代码基线创建新的短期开发分支。
+3. **开发基线固定为 `cac217...` 的业务代码，不得以当前 production 的 `8d6...` 作为新开发起点。** 为保留 2026-12-12 最新文档，实际新分支从当前远端 docs-only HEAD 建立；先验证 `cac217...HEAD` 只有文档差异，再开始业务代码修改。
 4. 先建立差异矩阵：
    `最终产品要求 -> cac217 实现 -> 问题 -> 修改 -> 测试`
-5. 按 `docs/rora-product-spec-2026-12-12.md` 一次性实现和验收。
+5. 按 `docs/rora-product-spec-2026-12-12.md` 与 `docs/dashboard-ui-interaction-spec-2026-12-12.md` 一次性实现和验收。
 6. 不边上线边补 UI；开发/测试完成后再受控部署。
 7. 每完成自然阶段更新本页和最新 handoff。
 
