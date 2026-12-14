@@ -59,10 +59,6 @@
                     <span class="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M8 11h6"/><path d="M11 8v6"/></svg></span>
                     <span class="nav-label">召回测试</span>
                 </a>
-                <a href="#" class="nav-item nav-item-technical" data-section="shadow-mind">
-                    <span class="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8Z"/><path d="M3.5 12h4l1.5-3 3 7 2-4h6.5"/></svg></span>
-                    <span class="nav-label">内在状态</span>
-                </a>
                 <div class="nav-group-label">记忆 / 摘要管理</div>
                 <a href="#" class="nav-item" data-section="import">
                     <span class="nav-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg></span>
@@ -325,15 +321,15 @@
 
                 <div class="section-header">
                     <h1>日历 / 信息卡</h1>
-                    <p class="section-desc">这是原来的近期摘要换一种更好翻看的日期视图。摘要仍由系统每 8 轮自动生成；这里按日期建立索引，不把它另造一套“日历记忆”。</p>
+                    <p class="section-desc">按北京时间翻看每天的正式摘要、日记、信和句子；8 轮小摘要继续作为可追溯的整理索引，不挤进普通日历。</p>
                 </div>
 
                 <div class="summary-wrap">
                     <div class="summary-topbar">
                         <div>
                             <div class="summary-eyebrow">RORA · MEMORY GARDEN</div>
-                            <h2>摘要、信与时光日历</h2>
-                            <p>最近摘要自动流转；旧日期一直保留，需要时再翻回去看。</p>
+                            <h2>摘要、日记与时光日历</h2>
+                            <p>每天一份正式摘要；日记按自然聊天段保存，旧日期一直可以翻回去看。</p>
                         </div>
                         <div class="summary-settings">
                             <span class="summary-status"><span class="summary-status-dot"></span><span id="summaryAutoSyncStatus">自动写入摘要日历</span></span>
@@ -349,6 +345,7 @@
 
                     <div class="calendar-layer-tabs" role="tablist" aria-label="日历内容">
                         <button id="calendarLayerSummary" class="calendar-layer-btn active" type="button" onclick="selectCalendarLayer('summary')">摘要</button>
+                        <button id="calendarLayerDiary" class="calendar-layer-btn" type="button" onclick="selectCalendarLayer('diary')">日记</button>
                         <button id="calendarLayerLetters" class="calendar-layer-btn" type="button" onclick="selectCalendarLayer('letters')">信</button>
                         <button id="calendarLayerQuotes" class="calendar-layer-btn" type="button" onclick="selectCalendarLayer('quotes')">每天一句话</button>
                     </div>
@@ -375,16 +372,15 @@
                         </aside>
                     </div>
 
-                    <aside class="continuity-side-stack" id="continuityProgressCard">
-                        <div class="summary-card">
-                            <div class="summary-panel-title"><h3>话题池</h3><small>由信息卡实现 · AI 自动更新</small></div>
-                            <p class="section-desc">昨天最后确定的是把“话题池 / 持续进展”合并进同一套信息卡：同一件事只更新一张卡，不再另造重复体系。</p>
-                            <div id="topicList"></div>
+                    <aside class="summary-card continuity-side-rail" id="continuityProgressCard">
+                        <div class="continuity-side-tabs" role="tablist">
+                            <button id="continuityTopicTab" class="active" type="button" onclick="selectContinuitySideTab('topics')">话题 <span id="topicCount">0</span></button>
+                            <button id="continuityTodoTab" type="button" onclick="selectContinuitySideTab('todos')">待办 <span id="todoCount">0</span></button>
+                            <button class="btn btn-neutral btn-sm" type="button" onclick="openContinuityCreateMenu()">新建</button>
                         </div>
-                        <div class="summary-card">
-                            <div class="summary-panel-title"><h3>待办事项</h3><small>从摘要里的“待继续事项”独立管理</small></div>
-                            <p class="section-desc">只保留以后真的还要继续处理的事项。完成、取消、变更后更新状态，不让旧摘要里的待办永远挂着。</p>
-                            <div id="todoList"></div>
+                        <div class="continuity-side-body">
+                            <div id="continuityTopicPanel"><div id="topicList"></div></div>
+                            <div id="continuityTodoPanel" hidden><div id="todoList"></div></div>
                         </div>
                     </aside>
                     </div>
@@ -402,6 +398,17 @@
                         </div>
                     </details>
 
+                    <details class="summary-card summary-advanced" id="organizerProgressPanel" ontoggle="if(this.open) loadOrganizerTasks()">
+                        <summary>整理进度</summary>
+                        <p class="section-desc">上一自然日会进入待整理队列。也可以添加日期、调整顺序、暂停、继续或移除；移除任务不会删除聊天和已有日记。</p>
+                        <div class="organizer-add-row">
+                            <input id="organizerDate" type="date" class="input">
+                            <select id="organizerKind" class="input"><option value="diary">整理日记</option><option value="daily_summary">生成每日摘要</option><option value="topic_todo">整理话题 / 待办候选</option></select>
+                            <button class="btn btn-primary" type="button" onclick="addOrganizerDate()">添加日期</button>
+                        </div>
+                        <div id="organizerTaskList" class="organizer-task-list"><p class="empty-state">展开后读取整理任务。</p></div>
+                    </details>
+
                     <details class="summary-card summary-advanced">
                         <summary>校对与修复工具（平时不用）</summary>
                         <p class="section-desc">这里只用于核对自动结果、补旧摘要索引或手工纠错。日常使用不需要你自己写日记、建话题、录待办。</p>
@@ -415,17 +422,45 @@
                             <div class="toolbar" style="flex-wrap:wrap;margin-top:10px;"><input id="diaryDate" type="date" class="input"><input id="diaryTitle" class="input" placeholder="标题"><input id="diaryContent" class="input" placeholder="正文"><button class="btn btn-primary" onclick="createDiaryEntry()">保存</button></div>
                             <div id="diaryList" style="display:none;"></div>
                         </details>
-                        <details style="margin-top:12px;"><summary>导入信 / 每天一句话</summary>
-                            <p class="section-desc">信与句子使用独立数据，不会混进摘要。这里是一次性导入工具，不是日常手填页面。</p>
-                            <textarea id="calendarContentImport" class="input" rows="6" placeholder='信件：[{"display_date":"2026-12-18","title":"十二月的信","content":"..."}]\n每天一句话：["第一句话","第二句话"]'></textarea>
+                        <details style="margin-top:12px;"><summary>历史资料迁移</summary>
+                            <p class="section-desc">先选择或拖放文件做只读扫描，确认数量、日期范围、重复和无法解析项后才会允许写入；这里不会自动执行迁移。</p>
+                            <input id="calendarContentFile" type="file" class="file-input" accept=".json,.txt,.md" onchange="previewCalendarMigrationFile(this.files[0])">
+                            <select id="calendarMigrationKind" class="input"><option value="letters">信</option><option value="daily_quotes">每天一句话</option><option value="daily_summaries">每日摘要</option><option value="diaries">日记</option></select>
+                            <textarea id="calendarContentImport" class="input" rows="6" placeholder="文件内容会在这里预览；扫描不会写数据库。"></textarea>
                             <div class="toolbar" style="margin-top:8px;flex-wrap:wrap;">
-                                <button class="btn btn-primary" type="button" onclick="importCalendarContent('letters')">导入信件</button>
-                                <button class="btn btn-primary" type="button" onclick="importCalendarContent('quotes')">导入每天一句话</button>
+                                <button class="btn btn-info" type="button" onclick="previewCalendarMigration()">只读扫描</button>
                                 <span id="calendarImportStatus" class="form-hint"></span>
                             </div>
                         </details>
                     </details>
                     <nav class="continuity-mobile-nav" aria-label="连续摘要页面快捷导航"><button type="button" onclick="scrollContinuityCard('continuityCalendarCard')">日历</button><button type="button" onclick="scrollContinuityCard('continuityProgressCard')">进展</button><button type="button" onclick="scrollContinuityCard('continuityContextCard')">本轮详情</button></nav>
+                </div>
+
+                <div id="sourceViewerModal" class="modal" style="display:none;">
+                    <div class="modal-content source-viewer" role="dialog" aria-modal="true" aria-labelledby="sourceViewerTitle">
+                        <div class="source-viewer-head"><div><h3 id="sourceViewerTitle">来源聊天</h3><div id="sourceViewerMeta" class="form-hint"></div></div><button class="btn btn-neutral" type="button" onclick="closeSourceViewer()">关闭</button></div>
+                        <div id="sourceViewerMessages" class="source-viewer-messages"></div>
+                    </div>
+                </div>
+                <div id="versionDrawerModal" class="modal" style="display:none;">
+                    <div class="modal-content version-drawer" role="dialog" aria-modal="true" aria-labelledby="versionDrawerTitle">
+                        <div class="source-viewer-head"><div><h3 id="versionDrawerTitle">修改记录</h3><div class="form-hint">只保存 AI 生成、人工保存、重新整理、状态更新和版本恢复。</div></div><button class="btn btn-neutral" type="button" onclick="closeVersionDrawer()">关闭</button></div>
+                        <div id="versionDrawerList" class="version-drawer-list"></div>
+                    </div>
+                </div>
+                <div id="continuityCreateModal" class="modal" style="display:none;">
+                    <div class="modal-content source-viewer" role="dialog" aria-modal="true" aria-labelledby="continuityCreateTitle">
+                        <div class="source-viewer-head"><div><h3 id="continuityCreateTitle">新建话题 / 待办</h3><div class="form-hint">可以人工创建，也可以先从历史聊天或某篇日记预览候选。</div></div><button class="btn btn-neutral" onclick="closeContinuityCreateMenu()">关闭</button></div>
+                        <details open><summary>人工创建</summary><div class="candidate-form-grid"><input id="topicTitle" class="input" placeholder="信息卡标题"><input id="topicState" class="input" placeholder="当前状态"><input id="topicNext" class="input" placeholder="下一步，用 ｜ 分隔"><button class="btn btn-primary" onclick="createTopicCard()">新建信息卡</button><input id="todoTitle" class="input" placeholder="待办标题"><input id="todoDetails" class="input" placeholder="待办详情"><select id="todoStatus" class="input"><option value="pending">待完成</option><option value="needs_confirmation">待确认</option></select><button class="btn btn-primary" onclick="createTodoItem()">新建待办</button></div></details>
+                        <details><summary>从真实来源整理候选</summary><div class="candidate-form-grid"><select id="candidateSourceKind" class="input" onchange="updateCandidateSourceFields()"><option value="history">历史聊天关键词</option><option value="diary">某篇日记</option></select><input id="candidateQuery" class="input" placeholder="历史关键词"><input id="candidateDiaryId" type="number" class="input" placeholder="日记 ID"><input id="candidateStart" type="date" class="input"><input id="candidateEnd" type="date" class="input"><button class="btn btn-info" onclick="previewTopicTodoCandidates()">先展示命中来源与候选</button></div><div id="candidatePreview" class="candidate-preview"></div></details>
+                    </div>
+                </div>
+                <div id="continuityEditModal" class="modal" style="display:none;">
+                    <div class="modal-content source-viewer" role="dialog" aria-modal="true" aria-labelledby="continuityEditTitle">
+                        <div class="source-viewer-head"><h3 id="continuityEditTitle">编辑</h3><button class="btn btn-neutral" onclick="closeContinuityEdit()">关闭</button></div>
+                        <div id="continuityEditFields" class="candidate-form-grid"></div>
+                        <div class="memory-actions"><button class="btn btn-primary" onclick="saveContinuityEdit()">保存</button><button id="continuityDeleteButton" class="btn btn-danger" onclick="softDeleteContinuityEdit()">移到回收站</button></div>
+                    </div>
                 </div>
             </section>
 
@@ -455,11 +490,17 @@
                 <div id="ioContextCard" class="card push-status-card">
                     <div class="push-status-main">
                         <div>
-                            <div class="push-status-title">最近 IO 事件</div>
-                            <div class="push-status-desc" id="ioContextDesc">显示最近收到的 IO 感知字段摘要和加工预览。</div>
+                            <div class="push-status-title">生活感知日快照</div>
+                            <div class="push-status-desc" id="ioContextDesc">按日期显示当天最后一份有效状态；缺失类型不会清空已经收到的有效值。</div>
                         </div>
                         <span class="push-status-badge" id="ioContextBadge">检查中</span>
                     </div>
+                    <div class="io-date-toolbar">
+                        <button class="btn btn-neutral btn-sm" type="button" onclick="selectIoSnapshotOffset(0)">今天</button><button class="btn btn-neutral btn-sm" type="button" onclick="selectIoSnapshotOffset(-1)">昨天</button><button class="btn btn-neutral btn-sm" type="button" onclick="selectIoSnapshotOffset(-2)">前天</button>
+                        <input id="ioSnapshotDate" class="input" type="date" onchange="loadIoDailySnapshot(this.value)">
+                        <button id="ioRefreshButton" class="btn btn-info btn-sm" type="button" onclick="refreshIoSnapshot()">重新获取</button>
+                    </div>
+                    <div id="ioDailySnapshot" class="io-snapshot-grid"><div class="local-loading">正在读取今天的快照</div></div>
                     <div class="card" style="margin-top:12px; padding:12px; border:1px solid var(--border); background:var(--bg-card);">
                         <div style="display:flex; justify-content:space-between; gap:12px; align-items:center; flex-wrap:wrap;">
                             <strong>聊天接入状态</strong>
@@ -469,8 +510,7 @@
                             这里目前只展示 IO 感知数据是否进入网关，不会把这些数值注入聊天上下文。要真正参与聊天，需要后续单独接入。
                         </div>
                     </div>
-                    <div id="ioContextSummary" style="margin-top:12px;"></div>
-                    <div id="ioContextItems" style="margin-top:12px;"></div>
+                    <details style="margin-top:12px"><summary>技术详情：最近原始事件</summary><div id="ioContextSummary" style="margin-top:12px;"></div><div id="ioContextItems" style="margin-top:12px;"></div></details>
                 </div>
             </section>
 
@@ -1175,17 +1215,19 @@
                 </div>
 
                 <div id="settingsCategoryHome" class="settings-category-home" aria-label="设置分类">
-                    <button class="settings-category-card" type="button" onclick="switchSettingsGroup('daily')"><span class="settings-category-icon">♡</span><span class="settings-category-copy"><b>日常行为</b><small>主动消息、连续摘要、IO、经历卡</small></span><span class="settings-category-arrow">›</span></button>
+                    <button class="settings-category-card" type="button" onclick="switchSettingsGroup('chat_models')"><span class="settings-category-icon">♡</span><span class="settings-category-copy"><b>聊天与模型</b><small>主聊天接口、默认模型与主动消息</small></span><span class="settings-category-arrow">›</span></button>
                     <button class="settings-category-card" type="button" onclick="switchSettingsGroup('memory')"><span class="settings-category-icon">✦</span><span class="settings-category-copy"><b>记忆与上下文</b><small>记忆提取、召回、固定记忆、上下文预算</small></span><span class="settings-category-arrow">›</span></button>
+                    <button class="settings-category-card" type="button" onclick="switchSettingsGroup('summary_diary')"><span class="settings-category-icon">▤</span><span class="settings-category-copy"><b>摘要与日记</b><small>小摘要、每日摘要、日记和异常提醒</small></span><span class="settings-category-arrow">›</span></button>
+                    <button class="settings-category-card" type="button" onclick="switchSettingsGroup('calendar_longterm')"><span class="settings-category-icon">▦</span><span class="settings-category-copy"><b>日历与长期资料</b><small>经历卡、回想、信息卡和长期资料</small></span><span class="settings-category-arrow">›</span></button>
+                    <button class="settings-category-card" type="button" onclick="switchSettingsGroup('io')"><span class="settings-category-icon">⌁</span><span class="settings-category-copy"><b>生活感知 IO</b><small>接收设备状态与是否允许 Rora 使用</small></span><span class="settings-category-arrow">›</span></button>
                     <button class="settings-category-card" type="button" onclick="switchSettingsGroup('client')"><span class="settings-category-icon">◇</span><span class="settings-category-copy"><b>客户端兼容</b><small>Kelivo、Aru System、世界书与流式传输</small></span><span class="settings-category-arrow">›</span></button>
-                    <button class="settings-category-card" type="button" onclick="switchSettingsGroup('models')"><span class="settings-category-icon">◎</span><span class="settings-category-copy"><b>模型与接口</b><small>主聊天、记忆、摘要与 embedding 接口</small></span><span class="settings-category-arrow">›</span></button>
                     <button class="settings-category-card" type="button" onclick="switchSettingsGroup('advanced')"><span class="settings-category-icon">⌘</span><span class="settings-category-copy"><b>高级 / 调试</b><small>召回预算、向量权重、诊断捕获与 MCP</small></span><span class="settings-category-arrow">›</span></button>
                     <button class="settings-category-card" type="button" onclick="switchSettingsGroup('protection')"><span class="settings-category-icon">◈</span><span class="settings-category-copy"><b>系统保护</b><small>Prompt 安全流程、外部入口与硬限制</small></span><span class="settings-category-arrow">›</span></button>
                 </div>
 
                 <div id="settingsDetailHeader" class="settings-detail-header" hidden>
                     <div class="settings-detail-heading"><button class="settings-detail-back" type="button" onclick="switchSettingsGroup('home')">‹ 设置</button><h3 id="settingsDetailTitle">日常行为</h3></div>
-                    <label><span class="form-hint">切换分类</span><select id="settingsCategorySelect" class="input settings-category-select" onchange="switchSettingsGroup(this.value)"><option value="daily">日常行为</option><option value="memory">记忆与上下文</option><option value="client">客户端兼容</option><option value="models">模型与接口</option><option value="advanced">高级 / 调试</option><option value="protection">系统保护</option></select></label>
+                    <label><span class="form-hint">切换分类</span><select id="settingsCategorySelect" class="input settings-category-select" onchange="switchSettingsGroup(this.value)"><option value="chat_models">聊天与模型</option><option value="memory">记忆与上下文</option><option value="summary_diary">摘要与日记</option><option value="calendar_longterm">日历与长期资料</option><option value="io">生活感知 IO</option><option value="client">客户端兼容</option><option value="protection">系统保护</option><option value="advanced">高级 / 调试</option></select></label>
                 </div>
 
                 <div class="card settings-card" data-settings-group="client">
@@ -1200,7 +1242,7 @@
                 </div>
 
                 <!-- 基础连接 -->
-                <div class="card settings-card" data-settings-group="models">
+                <div class="card settings-card" data-settings-group="chat_models">
                     <h3 class="settings-group-title">基础连接</h3>
                     <div class="settings-field">
                         <label>API Base URL</label>
@@ -1222,7 +1264,7 @@
                 </div>
 
                 <!-- 记忆系统 -->
-                <div class="card settings-card" data-settings-group="memory models">
+                <div class="card settings-card" data-settings-group="memory">
                     <h3 class="settings-group-title">记忆系统</h3>
                     <div class="settings-field settings-toggle-row">
                         <label>启用记忆</label>
@@ -1269,7 +1311,7 @@
                     </div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="daily">
+                <div class="card settings-card" data-settings-group="calendar_longterm">
                     <h3 class="settings-group-title">重要经历卡</h3>
                     <p class="section-desc">经历卡只适合“值得以后完整想起来”的重要事件，例如重要第一次、长期约定、一次完整冲突与修复。自动生成时只会先做草稿，必须经过你的审核才可能被 Rora 读到。</p>
                     <div class="settings-field settings-toggle-row">
@@ -1300,7 +1342,7 @@
                     </div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="memory advanced">
+                <div class="card settings-card" data-settings-group="advanced">
                     <h3 class="settings-group-title">记忆二次排序（可选）</h3>
                     <p class="section-desc">流程是：先按关键词/语义从记忆库找出一批候选 → 再用专门的排序模型把“和你这句话最相关的”排到前面 → 最后才进入数量和字符预算。它不会重写记忆，只影响这一轮优先读哪几条；会多一次模型调用，所以默认关闭。</p>
                     <div class="settings-field settings-toggle-row">
@@ -1313,7 +1355,7 @@
                     </div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="memory advanced">
+                <div class="card settings-card" data-settings-group="memory">
                     <h3 class="settings-group-title">昵称 / 专有名词词典</h3>
                     <p class="section-desc">解决“同一个东西你会用不同叫法”的问题。例如把“猫耳簪”关联“簪子、樱花簪”，当新消息命中主词时，检索会额外带上这些别名去找旧记忆。它只扩展搜索词，不会改你的原话或旧记忆。当前按你填写的方向扩展，不会自动猜所有别名关系。</p>
                     <div class="settings-field">
@@ -1341,7 +1383,7 @@
                 </div>
 
                 <!-- 共同经历召回：默认关闭，不影响经历卡生成和现有聊天 -->
-                <div class="card settings-card" data-settings-group="daily memory">
+                <div class="card settings-card" data-settings-group="calendar_longterm">
                     <h3 class="settings-group-title">重要经历回想</h3>
                     <p class="section-desc">“共同经历”就是你审核通过的经历卡：比普通记忆更完整地保存一件重要事情的经过。开启后，如果你这轮提到它的明确线索，系统可以额外带入最多1张相关经历卡；没有线索就不会硬塞，也不会替代普通记忆。</p>
                     <div class="settings-field settings-toggle-row">
@@ -1380,7 +1422,7 @@
                 </div>
 
                 <!-- 缓存分区 -->
-                <div class="card settings-card" data-settings-group="memory models">
+                <div class="card settings-card" data-settings-group="summary_diary">
                     <h3 class="settings-group-title">缓存分区</h3>
                     <div class="settings-field settings-toggle-row">
                         <label>启用缓存分区</label>
@@ -1486,7 +1528,7 @@
 
                 <!-- 其他 -->
                 <div class="card settings-card" data-settings-group="client">
-                    <h3 class="settings-group-title">其他</h3>
+                    <h3 class="settings-group-title">客户端响应兼容</h3>
                     <div class="settings-field settings-toggle-row">
                         <label>强制流式传输 (FORCE_STREAM)</label>
                         <label class="toggle"><input type="checkbox" id="set-FORCE_STREAM"><span class="toggle-slider"></span></label>
@@ -1564,7 +1606,7 @@
                     </div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="client advanced">
+                <div class="card settings-card" data-settings-group="client">
                     <h3 class="settings-group-title">Aru / Kelivo 自己附带的提示词</h3>
                     <div class="settings-field settings-toggle-row">
                         <div>
@@ -1608,7 +1650,7 @@
                     </div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="daily">
+                <div class="card settings-card" data-settings-group="chat_models">
                     <h3 class="settings-group-title">Rora 主动消息</h3>
                     <p class="section-desc">这里控制 Rora 主动生成消息的节奏；统计对象是保存为 <code>metadata.is_push=true</code> 的主动消息，不等于 Bark 成功通知次数。</p>
                     <div class="settings-field settings-toggle-row"><div><label>允许主动消息</label><small class="form-hint">关闭后外部主动消息触发会被拦截；数据库和普通聊天不受影响。</small></div><label class="toggle"><input type="checkbox" id="set-PUSH_TRIGGER_ENABLED"><span class="toggle-slider"></span></label></div>
@@ -1617,14 +1659,14 @@
                     <div class="settings-field"><label>常规主动频率（分钟）</label><input type="number" id="set-PUSH_NORMAL_MIN_MINUTES" class="input" min="30" max="2880" step="30"><small class="form-hint">实际目标会在此基础上加入稳定随机时间，避免机械地卡点出现；不会短于上面的最短间隔。</small></div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="daily protection">
+                <div class="card settings-card" data-settings-group="summary_diary">
                     <h3 class="settings-group-title">摘要异常提醒</h3>
                     <div class="settings-field settings-toggle-row"><div><label>发生摘要异常时提醒</label><small class="form-hint">只影响异常与恢复提醒，不会改变摘要内容或轮转边界。</small></div><label class="toggle"><input type="checkbox" id="set-SUMMARY_ALERTS_ENABLED"><span class="toggle-slider"></span></label></div>
                     <div class="settings-field"><label>连续失败几次后提醒</label><input type="number" id="set-SUMMARY_ALERT_AFTER_FAILURES" class="input" min="1" max="10"></div>
                     <div class="settings-field"><label>同类提醒最短间隔（小时）</label><input type="number" id="set-SUMMARY_ALERT_COOLDOWN_HOURS" class="input" min="1" max="168"></div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="daily memory">
+                <div class="card settings-card" data-settings-group="summary_diary">
                     <h3 class="settings-group-title">连续摘要：Rora 平时自动读什么</h3>
                     <p class="section-desc">日历只是摘要的日期索引。这里控制最近摘要和持续事项是否自动带给 Rora；关掉读取不会删除旧摘要、日期索引或原始聊天。</p>
                     <div class="settings-field settings-toggle-row"><div><label>普通聊天时自动带入最近连续摘要</label><small class="form-hint">开启后会按下面的天数和字符上限带入；你这一轮刚说的话优先级永远更高。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_CONTEXT_ENABLED"><span class="toggle-slider"></span></label></div>
@@ -1639,7 +1681,7 @@
                     <div class="settings-field"><button class="btn btn-warning" type="button" onclick="runContinuityOrganizerNow()">立即运行一次增量整理</button><small class="form-hint">仍只读取检查点后的新增聊天；不会重新扫描全部历史。</small></div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="daily">
+                <div class="card settings-card" data-settings-group="io">
                     <h3 class="settings-group-title">生活感知（IO）</h3>
                     <div class="settings-field settings-toggle-row">
                         <div>
@@ -1648,34 +1690,18 @@
                         </div>
                         <label class="toggle"><input type="checkbox" id="set-IO_CONTEXT_INGEST_ENABLED"><span class="toggle-slider"></span></label>
                     </div>
-                    <div class="settings-field">
-                        <label>生活感知最多多久接收一次</label>
-                        <select id="set-IO_CONTEXT_INGEST_INTERVAL_SECONDS" class="input">
-                            <option value="0">由设备决定（网关不额外限频）</option>
-                            <option value="900">每15分钟最多一次</option>
-                            <option value="3600">每小时最多一次</option>
-                            <option value="21600">每6小时最多一次</option>
-                            <option value="43200">每12小时最多一次</option>
-                            <option value="86400">每天最多一次</option>
-                        </select>
-                        <small class="form-hint">这是外部设备状态进入网关的频率，不是 Rora 主动找你的频率，也不会调用聊天模型。</small>
-                    </div>
                     <div class="settings-field settings-toggle-row">
                         <div><label>普通聊天时让 Rora 看见最近的生活感知</label><small class="form-hint">“接收数据”和“给 Rora 看”是两个开关。关闭这里，状态仍可保存，但不会自动塞进聊天；你这一轮亲口说的内容永远优先。</small></div>
                         <label class="toggle"><input type="checkbox" id="set-IO_CONTEXT_CHAT_ENABLED"><span class="toggle-slider"></span></label>
                     </div>
-                    <div class="settings-field">
-                        <label>两次把生活感知带进聊天，至少隔几轮</label>
-                        <input type="number" id="set-IO_CONTEXT_CHAT_EVERY_ROUNDS" class="input" min="1" max="100">
-                    </div>
-                    <div class="settings-field">
-                        <label>每次最多带给 Rora 多少生活感知文字</label>
-                        <input type="number" id="set-IO_CONTEXT_CHAT_MAX_CHARS" class="input" min="200" max="4000" step="100">
-                    </div>
-                    <div class="settings-field settings-toggle-row">
-                        <div><label>内部状态观察（Shadow Mind，实验功能）</label><small class="form-hint">只用固定规则记录一些内部状态数值，不调用模型，也不会自动判断你的情绪。它和普通聊天、生活感知保存、经历卡都相互独立；看不需要可以保持关闭。</small></div>
-                        <label class="toggle"><input type="checkbox" id="set-SHADOW_MIND_RULES_ENABLED"><span class="toggle-slider"></span></label>
-                    </div>
+                </div>
+
+                <div class="card settings-card" data-settings-group="advanced">
+                    <h3 class="settings-group-title">生活感知高级限制</h3>
+                    <p class="section-desc">这些是网关节流与上下文预算，不是 Rora 主动消息频率。一般保持默认即可。</p>
+                    <div class="settings-field"><label>IO 接收最短间隔</label><select id="set-IO_CONTEXT_INGEST_INTERVAL_SECONDS" class="input"><option value="0">由设备决定</option><option value="900">15 分钟</option><option value="3600">1 小时</option><option value="21600">6 小时</option><option value="43200">12 小时</option><option value="86400">1 天</option></select></div>
+                    <div class="settings-field"><label>两次带入聊天至少相隔</label><input type="number" id="set-IO_CONTEXT_CHAT_EVERY_ROUNDS" class="input" min="1" max="100"><small class="form-hint">单位：用户轮次</small></div>
+                    <div class="settings-field"><label>单次聊天上下文预算</label><input type="number" id="set-IO_CONTEXT_CHAT_MAX_CHARS" class="input" min="200" max="4000" step="100"><small class="form-hint">单位：字符</small></div>
                 </div>
 
                 <!-- 保存按钮 -->

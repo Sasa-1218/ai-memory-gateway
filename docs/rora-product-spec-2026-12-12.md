@@ -631,3 +631,16 @@ Coolify “Cannot connect to real-time service” 是 Coolify 自身实时 WebSo
 - 新 `docs/HANDOFF-YYYY-MM-DD.md`
 
 历史日期 handoff/audit 保持历史原样，不把今天的结论写回过去；通过“superseded”说明标记旧决策失效。
+
+## 21. 2026-12-14 实现状态
+
+本规格的主要代码路径已在 `feature/rora-product-rework-2026-12-12` 工作树实现，尚未提交、push 或部署。详细逐项状态见 `docs/rora-product-gap-matrix-2026-12-12.md`。
+
+已实现：可追溯摘要 chunk、每日正式摘要、自然对话段日记、整理队列、七类来源链/原文查看、信息卡四入口、待办完整操作、意义版本记录、日历/右栏、IO 日快照、设置唯一分类、历史迁移 dry-run/apply/rollback 能力以及 Dashboard 按需加载。
+
+仍需产品/部署收口：
+
+- production IO bridge 没有 Gateway 可调用的 refresh HTTP 入口，因此手工重新获取的端到端接线未完成。
+- 历史资料迁移只完成程序与隔离 PostgreSQL 验证，未对 production 做扫描或写入。
+- 精确 390px 浏览器验收受本机 Chrome headless 最小 500px 限制，需在可控视口环境复验。
+- 测试通过不等于用户产品验收完成；上线前仍需用户检查实际页面和交互。

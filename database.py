@@ -13,6 +13,7 @@ import json
 import hashlib
 from typing import Optional, List
 from datetime import datetime, timedelta, timezone as dt_timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import asyncpg
 
@@ -1388,6 +1389,27 @@ def _io_observed_at(value) -> datetime:
     return dt.astimezone(dt_timezone.utc)
 
 
+def _io_non_empty(value):
+    """Drop absent values without treating 0/False as empty sensor data."""
+    if isinstance(value, dict):
+        return {key: cleaned for key, item in value.items()
+                if (cleaned := _io_non_empty(item)) is not None}
+    if isinstance(value, list):
+        cleaned = [item for raw in value if (item := _io_non_empty(raw)) is not None]
+        return cleaned or None
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return value
+
+
+def _io_snapshot_date(observed_at: datetime, timezone_name: str):
+    try:
+        zone = ZoneInfo(timezone_name) if timezone_name else ZoneInfo("Asia/Shanghai")
+    except ZoneInfoNotFoundError:
+        zone = ZoneInfo("Asia/Shanghai")
+    return observed_at.astimezone(zone).date()
+
+
 async def save_io_context_events(
     device_id: str,
     events: list,
@@ -1415,7 +1437,9 @@ async def save_io_context_events(
                 payload = event.get("payload")
                 if payload is None:
                     payload = {}
-                payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                cleaned_payload = _io_non_empty(payload)
+                cleaned_payload = cleaned_payload if isinstance(cleaned_payload, dict) else {}
+                payload_json = json.dumps(cleaned_payload, ensure_ascii=False, separators=(",", ":"))
                 client_event_id = _io_text(event.get("client_event_id") or event.get("id"), 128) or None
                 permission_state = _io_text(event.get("permission_state"), 64)
                 observed_at = _io_observed_at(event.get("observed_at") or event.get("timestamp"))
@@ -1473,6 +1497,49 @@ async def save_io_context_events(
                 )
                 if upsert_status.endswith("1"):
                     latest_updated += 1
+
+                event_timezone = _io_text(event.get("timezone") or timezone_name, 64)
+                normalized_permission = permission_state.lower().replace("-", "_")
+                unavailable = normalized_permission in {
+                    "denied", "revoked", "permission_denied", "permission_revoked", "unavailable"
+                }
+                # A missing type is not represented by an event and therefore never
+                # clears its existing daily snapshot. Empty payloads only replace a
+                # snapshot when the source explicitly reports unavailable/revoked.
+                if cleaned_payload or unavailable:
+                    await conn.execute(
+                        """
+                        INSERT INTO io_daily_snapshots(
+                            device_id,snapshot_date,event_type,observed_at,timezone,
+                            permission_state,payload,source_client,schema_version,status,updated_at
+                        ) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,NOW())
+                        ON CONFLICT(device_id,snapshot_date,event_type) DO UPDATE SET
+                            observed_at=EXCLUDED.observed_at,
+                            timezone=EXCLUDED.timezone,
+                            permission_state=EXCLUDED.permission_state,
+                            payload=CASE
+                              WHEN EXCLUDED.status IN('unavailable','permission_revoked') THEN EXCLUDED.payload
+                              ELSE io_daily_snapshots.payload || EXCLUDED.payload
+                            END,
+                            source_client=EXCLUDED.source_client,
+                            schema_version=EXCLUDED.schema_version,
+                            status=EXCLUDED.status,
+                            updated_at=NOW()
+                        WHERE EXCLUDED.observed_at >= io_daily_snapshots.observed_at
+                        """,
+                        _io_text(device_id, 128),
+                        _io_snapshot_date(observed_at, event_timezone),
+                        event_type,
+                        observed_at,
+                        event_timezone,
+                        permission_state,
+                        payload_json,
+                        _io_text(source_client, 64) or "io",
+                        _io_int(event.get("schema_version"), _io_int(schema_version, 1)),
+                        "permission_revoked" if "revoked" in normalized_permission else (
+                            "unavailable" if unavailable else "available"
+                        ),
+                    )
     return {
         "received": received,
         "inserted": inserted,
@@ -3483,7 +3550,7 @@ async def replace_manual_summary_if_unchanged(
 async def save_partition_summary_if_unchanged(
     session_id: str, old_parts: list, old_start: int,
     old_checkpoint_user_id, new_parts: list, new_start: int,
-    new_checkpoint_user_id: int, expected_updated_at=None,
+    new_checkpoint_user_id: int, expected_updated_at=None, new_chunks=None,
 ) -> bool:
     """CAS summary and watermark together; never overwrite a competing writer.
 
@@ -3515,6 +3582,16 @@ async def save_partition_summary_if_unchanged(
                 old_checkpoint_user_id, new_json, int(new_start),
                 int(new_checkpoint_user_id), raw_old, expected_updated_at)
             if changed is not None:
+                for chunk in new_chunks or []:
+                    await conn.execute("""INSERT INTO summary_chunks(
+                      chunk_id,source_session_id,source_message_ids,source_start_at,source_end_at,
+                      generator_model,prompt_version,content)
+                      VALUES($1,$2,$3::bigint[],$4,$5,$6,$7,$8)
+                      ON CONFLICT(chunk_id) DO NOTHING""",
+                      chunk["chunk_id"],session_id,chunk["source_message_ids"],
+                      chunk["source_start_at"],chunk["source_end_at"],
+                      chunk.get("generator_model") or "",chunk.get("prompt_version") or "summary_chunk_v1",
+                      chunk["content"])
                 return True
             # Some sessions have no cache row until their very first rotation.
             # Insert only if the empty state we read was still genuinely absent.
@@ -3532,7 +3609,19 @@ async def save_partition_summary_if_unchanged(
                     RETURNING session_id
                 """, session_id, new_json, int(new_start),
                     int(new_checkpoint_user_id))
-                return created is not None
+                if created is not None:
+                    for chunk in new_chunks or []:
+                        await conn.execute("""INSERT INTO summary_chunks(
+                          chunk_id,source_session_id,source_message_ids,source_start_at,source_end_at,
+                          generator_model,prompt_version,content)
+                          VALUES($1,$2,$3::bigint[],$4,$5,$6,$7,$8)
+                          ON CONFLICT(chunk_id) DO NOTHING""",
+                          chunk["chunk_id"],session_id,chunk["source_message_ids"],
+                          chunk["source_start_at"],chunk["source_end_at"],
+                          chunk.get("generator_model") or "",chunk.get("prompt_version") or "summary_chunk_v1",
+                          chunk["content"])
+                    return True
+                return False
     return False
 
 async def resume_legacy_partition_if_unchanged(
@@ -3871,6 +3960,39 @@ async def get_latest_io_received_at():
     pool = await get_pool()
     async with pool.acquire() as conn:
         return await conn.fetchval("SELECT MAX(received_at) FROM io_context_events")
+
+
+async def get_latest_io_received_by_type(device_id: str, event_types: list[str]) -> dict:
+    types = list(dict.fromkeys(str(item or "").strip() for item in event_types if str(item or "").strip()))
+    if not device_id or not types:
+        return {}
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""SELECT event_type,MAX(received_at) AS received_at
+          FROM io_context_events WHERE device_id=$1 AND event_type=ANY($2::text[])
+          GROUP BY event_type""", device_id, types)
+    return {row["event_type"]: row["received_at"] for row in rows}
+
+
+async def list_io_daily_snapshot(snapshot_date, device_id: str = "") -> list[dict]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        if device_id:
+            rows = await conn.fetch("""SELECT * FROM io_daily_snapshots
+              WHERE snapshot_date=$1 AND device_id=$2 ORDER BY event_type""", snapshot_date, device_id)
+        else:
+            rows = await conn.fetch("""SELECT DISTINCT ON(event_type) * FROM io_daily_snapshots
+              WHERE snapshot_date=$1 ORDER BY event_type,observed_at DESC""", snapshot_date)
+    result = []
+    for row in rows:
+        item = dict(row)
+        if isinstance(item.get("payload"), str):
+            try:
+                item["payload"] = json.loads(item["payload"])
+            except (TypeError, ValueError):
+                item["payload"] = {}
+        result.append(item)
+    return result
 
 
 async def get_recent_io_context_events(limit: int = 12):

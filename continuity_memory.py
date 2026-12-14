@@ -42,6 +42,20 @@ def _date(v, year=None):
     try: return date(*map(int,p)) if len(p)==3 else None
     except ValueError: return None
 
+def _timestamp(v):
+    if isinstance(v,datetime): return v
+    if not v: return None
+    try:return datetime.fromisoformat(str(v).replace("Z","+00:00"))
+    except ValueError:return None
+
+def _earliest(*values):
+    items=[_timestamp(value) for value in values if _timestamp(value) is not None]
+    return min(items) if items else None
+
+def _latest(*values):
+    items=[_timestamp(value) for value in values if _timestamp(value) is not None]
+    return max(items) if items else None
+
 def parse_explicit_dated_summary_sections(parts):
     out=[]
     for part_i, raw in enumerate(parts or []):
@@ -115,7 +129,8 @@ async def init_continuity_tables():
           last_error TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
 
 def _times(item):
-    for k in ("created_at","updated_at","due_at"):
+    for k in ("created_at","updated_at","due_at","generated_at","deleted_at",
+              "source_start_at","source_end_at"):
         if item.get(k): item[k]=item[k].isoformat()
     return item
 
@@ -142,15 +157,27 @@ async def create_diary_entry(data):
     content=str(data.get("content") or "").strip()
     if not start or not content: raise ValueError("date_start_and_content_required")
     if end<start: raise ValueError("date_range_invalid")
+    source_ids=_ids(data.get("source_message_ids")); session_id=str(data.get("source_session_id") or "")
+    messages=[]
+    if source_ids:
+        from rora_product import verified_messages
+        messages=await verified_messages(session_id,source_ids)
+    source_status="verified" if messages else str(data.get("source_status") or "source_unknown")
     pool=await db.get_pool()
     async with pool.acquire() as c:
         r=await c.fetchrow("""INSERT INTO diary_entries(stable_id,source_session_id,date_start,date_end,title,content,
-          source_message_ids,source_kind,source_hash,generator_model,tags)
-          VALUES($1,$2,$3,$4,$5,$6,$7::bigint[],$8,$9,$10,$11::jsonb) RETURNING *""",
-          str(data.get("stable_id") or uuid.uuid4()),str(data.get("source_session_id") or ""),start,end,
-          str(data.get("title") or "")[:160],content,_ids(data.get("source_message_ids")),
+          source_message_ids,source_kind,source_hash,generator_model,tags,source_start_at,source_end_at,
+          creation_source,generated_at,include_in_memory,source_status)
+          VALUES($1,$2,$3,$4,$5,$6,$7::bigint[],$8,$9,$10,$11::jsonb,$12,$13,$14,
+          CASE WHEN $14 LIKE 'ai_%' THEN NOW() ELSE NULL END,$15,$16) RETURNING *""",
+          str(data.get("stable_id") or uuid.uuid4()),session_id,start,end,
+          str(data.get("title") or "")[:160],content,source_ids,
           str(data.get("source_kind") or "manual")[:40],data.get("source_hash"),
-          str(data.get("generator_model") or "")[:160],json.dumps(_strings(data.get("tags")),ensure_ascii=False))
+          str(data.get("generator_model") or "")[:160],json.dumps(_strings(data.get("tags")),ensure_ascii=False),
+          _timestamp(messages[0]["created_at"]) if messages else _timestamp(data.get("source_start_at")),
+          _timestamp(messages[-1]["created_at"]) if messages else _timestamp(data.get("source_end_at")),
+          str(data.get("creation_source") or data.get("source_kind") or "manual")[:40],
+          bool(data.get("include_in_memory",True)),source_status)
         return _diary(r)
 
 async def import_explicit_summary_sections(session_id,parts,generator_model=""):
@@ -188,20 +215,24 @@ async def update_diary_entry(entry_id,data,reason="manual_edit"):
         start=_date(data.get("date_start")) or old["date_start"]; end=_date(data.get("date_end")) or old["date_end"]
         if end<start: raise ValueError("date_range_invalid")
         r=await c.fetchrow("""UPDATE diary_entries SET date_start=$2,date_end=$3,title=$4,content=$5,
-          tags=$6::jsonb,status=$7,version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",
+          tags=$6::jsonb,status=$7,include_in_memory=$8,
+          deleted_at=CASE WHEN $7='deleted' THEN COALESCE(deleted_at,NOW()) ELSE NULL END,
+          version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",
           entry_id,start,end,str(data.get("title",old["title"]))[:160],str(data.get("content",old["content"])).strip(),
-          json.dumps(_strings(data.get("tags",_json(old["tags"],[]))),ensure_ascii=False),str(data.get("status",old["status"])))
+          json.dumps(_strings(data.get("tags",_json(old["tags"],[]))),ensure_ascii=False),str(data.get("status",old["status"])),
+          bool(data.get("include_in_memory",old.get("include_in_memory",True))))
         return _diary(r)
 
 def _topic(row):
     x=dict(row)
-    for k in ("key_progress","pending_questions","next_steps"):x[k]=_json(x.get(k),[])
+    for k in ("key_progress","pending_questions","next_steps","key_facts","ai_inferences"):
+        x[k]=_json(x.get(k),[])
     return _times(x)
 
 async def list_topic_cards(status=None,limit=200):
     pool=await db.get_pool();limit=max(1,min(int(limit),1000))
     async with pool.acquire() as c:
-        rows=await c.fetch("SELECT * FROM topic_cards"+(" WHERE status=$1" if status else "")+
+        rows=await c.fetch("SELECT * FROM topic_cards"+(" WHERE status=$1" if status else " WHERE status!='deleted'")+
             " ORDER BY updated_at DESC LIMIT $"+("2" if status else "1"),*(([status,limit]) if status else [limit]))
         return [_topic(r) for r in rows]
 
@@ -209,28 +240,60 @@ async def upsert_topic_card(data,reason="manual_update"):
     title=str(data.get("title") or "").strip()
     if not title:raise ValueError("title_required")
     topic_id=str(data.get("topic_id") or uuid.uuid4());pool=await db.get_pool()
+    source_ids=_ids(data.get("source_message_ids"));session_id=str(data.get("source_session_id") or "")
+    async with pool.acquire() as c:
+      existing_session=await c.fetchval("SELECT source_session_id FROM topic_cards WHERE topic_id=$1",topic_id)
+    if session_id and existing_session and session_id!=str(existing_session):
+      raise ValueError("topic_source_session_conflict")
+    messages=[]
+    if source_ids:
+      from rora_product import verified_messages
+      messages=await verified_messages(session_id,source_ids)
     async with pool.acquire() as c:
       async with c.transaction():
         old=await c.fetchrow("SELECT * FROM topic_cards WHERE topic_id=$1 FOR UPDATE",topic_id)
         if old:
+          old_session=str(old.get("source_session_id") or "")
+          if session_id and old_session and session_id!=old_session: raise ValueError("topic_source_session_conflict")
+          merged_source_ids=_ids(list(old["source_message_ids"] or [])+source_ids) if source_ids else _ids(old["source_message_ids"])
+          merged_diary_ids=_ids(list(old["diary_entry_ids"] or [])+_ids(data.get("diary_entry_ids"))) if "diary_entry_ids" in data else _ids(old["diary_entry_ids"])
           await _snapshot(c,"topic_cards",old["id"],"topic_card_versions","topic_card_id",reason)
           r=await c.fetchrow("""UPDATE topic_cards SET title=$2,background=$3,current_state=$4,key_progress=$5::jsonb,
             pending_questions=$6::jsonb,next_steps=$7::jsonb,source_message_ids=$8::bigint[],diary_entry_ids=$9::bigint[],
-            status=$10,version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",old["id"],title,
+            status=$10,source_session_id=$11,source_start_at=$12,source_end_at=$13,
+            key_facts=$14::jsonb,rora_understanding=$15,ai_inferences=$16::jsonb,generator_model=$17,
+            creation_source=$18,source_status=$19,
+            deleted_at=CASE WHEN $10='deleted' THEN COALESCE(deleted_at,NOW()) ELSE NULL END,
+            version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",old["id"],title,
             str(data.get("background",old["background"])),str(data.get("current_state",old["current_state"])),
             json.dumps(_strings(data.get("key_progress",_json(old["key_progress"],[]))),ensure_ascii=False),
             json.dumps(_strings(data.get("pending_questions",_json(old["pending_questions"],[]))),ensure_ascii=False),
             json.dumps(_strings(data.get("next_steps",_json(old["next_steps"],[]))),ensure_ascii=False),
-            _ids(data.get("source_message_ids",old["source_message_ids"])),_ids(data.get("diary_entry_ids",old["diary_entry_ids"])),
-            str(data.get("status",old["status"])))
+            merged_source_ids,merged_diary_ids,
+            str(data.get("status",old["status"])),session_id or old.get("source_session_id",""),
+            _earliest(old.get("source_start_at"),messages[0]["created_at"] if messages else None),
+            _latest(old.get("source_end_at"),messages[-1]["created_at"] if messages else None),
+            json.dumps(_strings(data.get("key_facts",_json(old.get("key_facts"),[]))),ensure_ascii=False),
+            str(data.get("rora_understanding",old.get("rora_understanding") or "")),
+            json.dumps(_strings(data.get("ai_inferences",_json(old.get("ai_inferences"),[]))),ensure_ascii=False),
+            str(data.get("generator_model",old.get("generator_model") or ""))[:160],
+            str(data.get("creation_source",old.get("creation_source") or "manual"))[:40],
+            "verified" if messages else str(data.get("source_status",old.get("source_status") or "source_unknown")))
         else:
           r=await c.fetchrow("""INSERT INTO topic_cards(topic_id,title,background,current_state,key_progress,pending_questions,
-            next_steps,source_message_ids,diary_entry_ids,status)
-            VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::bigint[],$9::bigint[],$10) RETURNING *""",
+            next_steps,source_message_ids,diary_entry_ids,status,source_session_id,source_start_at,source_end_at,
+            key_facts,rora_understanding,ai_inferences,generator_model,creation_source,source_status)
+            VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8::bigint[],$9::bigint[],$10,$11,$12,$13,
+            $14::jsonb,$15,$16::jsonb,$17,$18,$19) RETURNING *""",
             topic_id,title,str(data.get("background") or ""),str(data.get("current_state") or ""),
             json.dumps(_strings(data.get("key_progress")),ensure_ascii=False),json.dumps(_strings(data.get("pending_questions")),ensure_ascii=False),
-            json.dumps(_strings(data.get("next_steps")),ensure_ascii=False),_ids(data.get("source_message_ids")),
-            _ids(data.get("diary_entry_ids")),str(data.get("status") or "active"))
+            json.dumps(_strings(data.get("next_steps")),ensure_ascii=False),source_ids,
+            _ids(data.get("diary_entry_ids")),str(data.get("status") or "active"),session_id,
+            _timestamp(messages[0]["created_at"]) if messages else _timestamp(data.get("source_start_at")),
+            _timestamp(messages[-1]["created_at"]) if messages else _timestamp(data.get("source_end_at")),
+            json.dumps(_strings(data.get("key_facts")),ensure_ascii=False),str(data.get("rora_understanding") or ""),
+            json.dumps(_strings(data.get("ai_inferences")),ensure_ascii=False),str(data.get("generator_model") or "")[:160],
+            str(data.get("creation_source") or "manual")[:40],"verified" if messages else str(data.get("source_status") or "source_unknown"))
         return _topic(r)
 
 def _todo(row): return _times(dict(row))
@@ -238,7 +301,7 @@ def _todo(row): return _times(dict(row))
 async def list_todos(status=None,limit=300):
     pool=await db.get_pool();limit=max(1,min(int(limit),1000))
     async with pool.acquire() as c:
-        rows=await c.fetch("SELECT * FROM todo_items"+(" WHERE status=$1" if status else "")+
+        rows=await c.fetch("SELECT * FROM todo_items"+(" WHERE status=$1 AND deleted_at IS NULL" if status else " WHERE deleted_at IS NULL")+
             " ORDER BY updated_at DESC LIMIT $"+("2" if status else "1"),*(([status,limit]) if status else [limit]))
         return [_todo(r) for r in rows]
 
@@ -246,6 +309,15 @@ async def upsert_todo(data,reason="manual_update"):
     title=str(data.get("title") or "").strip()
     if not title:raise ValueError("title_required")
     sid=str(data.get("stable_id") or uuid.uuid4());pool=await db.get_pool()
+    source_ids=_ids(data.get("source_message_ids"));session_id=str(data.get("source_session_id") or "")
+    async with pool.acquire() as c:
+      existing_session=await c.fetchval("SELECT source_session_id FROM todo_items WHERE stable_id=$1",sid)
+    if session_id and existing_session and session_id!=str(existing_session):
+      raise ValueError("todo_source_session_conflict")
+    messages=[]
+    if source_ids:
+      from rora_product import verified_messages
+      messages=await verified_messages(session_id,source_ids)
     async with pool.acquire() as c:
       async with c.transaction():
         old=await c.fetchrow("SELECT * FROM todo_items WHERE stable_id=$1 FOR UPDATE",sid)
@@ -253,17 +325,35 @@ async def upsert_todo(data,reason="manual_update"):
         if isinstance(due,str) and due.strip():due=datetime.fromisoformat(due.replace("Z","+00:00"))
         elif due in ("",None):due=old["due_at"] if old else None
         if old:
+          old_session=str(old.get("source_session_id") or "")
+          if session_id and old_session and session_id!=old_session: raise ValueError("todo_source_session_conflict")
+          merged_source_ids=_ids(list(old["source_message_ids"] or [])+source_ids) if source_ids else _ids(old["source_message_ids"])
+          merged_diary_ids=_ids(list(old["diary_entry_ids"] or [])+_ids(data.get("diary_entry_ids"))) if "diary_entry_ids" in data else _ids(old["diary_entry_ids"])
           await _snapshot(c,"todo_items",old["id"],"todo_item_versions","todo_item_id",reason)
           r=await c.fetchrow("""UPDATE todo_items SET topic_id=$2,title=$3,details=$4,status=$5,due_at=$6,
-            source_message_ids=$7::bigint[],diary_entry_ids=$8::bigint[],version=version+1,updated_at=NOW()
+            source_message_ids=$7::bigint[],diary_entry_ids=$8::bigint[],source_session_id=$9,
+            source_start_at=$10,source_end_at=$11,generator_model=$12,creation_source=$13,source_status=$14,
+            deleted_at=CASE WHEN $15 THEN COALESCE(deleted_at,NOW()) ELSE NULL END,
+            version=version+1,updated_at=NOW()
             WHERE id=$1 RETURNING *""",old["id"],data.get("topic_id",old["topic_id"]),title,
             str(data.get("details",old["details"])),str(data.get("status",old["status"])),due,
-            _ids(data.get("source_message_ids",old["source_message_ids"])),_ids(data.get("diary_entry_ids",old["diary_entry_ids"])))
+            merged_source_ids,merged_diary_ids,
+            session_id or old.get("source_session_id",""),_earliest(old.get("source_start_at"),messages[0]["created_at"] if messages else None),
+            _latest(old.get("source_end_at"),messages[-1]["created_at"] if messages else None),
+            str(data.get("generator_model",old.get("generator_model") or ""))[:160],
+            str(data.get("creation_source",old.get("creation_source") or "manual"))[:40],
+            "verified" if messages else str(data.get("source_status",old.get("source_status") or "source_unknown")),
+            bool(data.get("deleted",False)))
         else:
-          r=await c.fetchrow("""INSERT INTO todo_items(stable_id,topic_id,title,details,status,due_at,source_message_ids,diary_entry_ids)
-            VALUES($1,$2,$3,$4,$5,$6,$7::bigint[],$8::bigint[]) RETURNING *""",sid,data.get("topic_id"),title,
-            str(data.get("details") or ""),str(data.get("status") or "pending"),due,_ids(data.get("source_message_ids")),
-            _ids(data.get("diary_entry_ids")))
+          r=await c.fetchrow("""INSERT INTO todo_items(stable_id,topic_id,title,details,status,due_at,source_message_ids,diary_entry_ids,
+            source_session_id,source_start_at,source_end_at,generator_model,creation_source,source_status)
+            VALUES($1,$2,$3,$4,$5,$6,$7::bigint[],$8::bigint[],$9,$10,$11,$12,$13,$14) RETURNING *""",
+            sid,data.get("topic_id"),title,str(data.get("details") or ""),str(data.get("status") or "pending"),due,
+            source_ids,_ids(data.get("diary_entry_ids")),session_id,
+            _timestamp(messages[0]["created_at"]) if messages else _timestamp(data.get("source_start_at")),
+            _timestamp(messages[-1]["created_at"]) if messages else _timestamp(data.get("source_end_at")),
+            str(data.get("generator_model") or "")[:160],str(data.get("creation_source") or "manual")[:40],
+            "verified" if messages else str(data.get("source_status") or "source_unknown"))
         return _todo(r)
 
 async def list_versions(kind: str, item_id: int, limit: int = 50):
@@ -298,22 +388,29 @@ async def restore_version(kind: str, item_id: int, version: int):
           old=await _snapshot(c,table,item_id,versions,fk,"restore_version")
           if not old:return None
           r=await c.fetchrow("""UPDATE diary_entries SET date_start=$2,date_end=$3,title=$4,content=$5,
-            tags=$6::jsonb,status=$7,version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",
+            tags=$6::jsonb,status=$7,include_in_memory=$8,
+            deleted_at=CASE WHEN $7='deleted' THEN COALESCE(deleted_at,NOW()) ELSE NULL END,
+            version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",
             item_id,_date(snap.get("date_start")),_date(snap.get("date_end")),str(snap.get("title") or "")[:160],
             str(snap.get("content") or ""),json.dumps(_strings(_json(snap.get("tags"),[])),ensure_ascii=False),
-            str(snap.get("status") or "active"))
+            str(snap.get("status") or "active"),bool(snap.get("include_in_memory",True)))
           return _diary(r)
         if kind=="topic":
           old=await _snapshot(c,table,item_id,versions,fk,"restore_version")
           if not old:return None
           r=await c.fetchrow("""UPDATE topic_cards SET title=$2,background=$3,current_state=$4,key_progress=$5::jsonb,
             pending_questions=$6::jsonb,next_steps=$7::jsonb,source_message_ids=$8::bigint[],diary_entry_ids=$9::bigint[],
-            status=$10,version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",item_id,str(snap.get("title") or ""),
+            status=$10,key_facts=$11::jsonb,rora_understanding=$12,ai_inferences=$13::jsonb,
+            deleted_at=CASE WHEN $10='deleted' THEN COALESCE(deleted_at,NOW()) ELSE NULL END,
+            version=version+1,updated_at=NOW() WHERE id=$1 RETURNING *""",item_id,str(snap.get("title") or ""),
             str(snap.get("background") or ""),str(snap.get("current_state") or ""),
             json.dumps(_strings(_json(snap.get("key_progress"),[])),ensure_ascii=False),
             json.dumps(_strings(_json(snap.get("pending_questions"),[])),ensure_ascii=False),
             json.dumps(_strings(_json(snap.get("next_steps"),[])),ensure_ascii=False),_ids(snap.get("source_message_ids")),
-            _ids(snap.get("diary_entry_ids")),str(snap.get("status") or "active"))
+            _ids(snap.get("diary_entry_ids")),str(snap.get("status") or "active"),
+            json.dumps(_strings(_json(snap.get("key_facts"),[])),ensure_ascii=False),
+            str(snap.get("rora_understanding") or ""),
+            json.dumps(_strings(_json(snap.get("ai_inferences"),[])),ensure_ascii=False))
           return _topic(r)
         old=await _snapshot(c,table,item_id,versions,fk,"restore_version")
         if not old:return None
@@ -321,9 +418,10 @@ async def restore_version(kind: str, item_id: int, version: int):
         if isinstance(due,str) and due:due=datetime.fromisoformat(due.replace("Z","+00:00"))
         r=await c.fetchrow("""UPDATE todo_items SET topic_id=$2,title=$3,details=$4,status=$5,due_at=$6,
           source_message_ids=$7::bigint[],diary_entry_ids=$8::bigint[],version=version+1,updated_at=NOW()
+          ,deleted_at=CASE WHEN $9 THEN COALESCE(deleted_at,NOW()) ELSE NULL END
           WHERE id=$1 RETURNING *""",item_id,snap.get("topic_id"),str(snap.get("title") or ""),
           str(snap.get("details") or ""),str(snap.get("status") or "pending"),due,_ids(snap.get("source_message_ids")),
-          _ids(snap.get("diary_entry_ids")))
+          _ids(snap.get("diary_entry_ids")),bool(snap.get("deleted_at")))
         return _todo(r)
 
 async def build_continuity_context_diagnostics(recent_days=2,max_chars=3500,include_topics=True,include_todos=True):

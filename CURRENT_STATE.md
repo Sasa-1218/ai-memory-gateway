@@ -1,12 +1,14 @@
 # Rora Gateway 当前状态
 
-最后更新：2026-12-12（Asia/Shanghai）
+最后更新：2026-12-14（Asia/Shanghai）
 
 > 本页是长期项目当前真实状态首页。事实优先级：实际生产/仓库/数据库状态 > 本页 > 最新 handoff > 当前产品规格 > 历史 handoff / audit / 旧聊天。旧文档中与本页或当前产品规格冲突的设计，不得继续当成当前要求。
 
 ## 1. 当前版本与生产状态
 
-- 工作分支：`fix/stable-8d6-calendar-rora-2026-12-03`
+- 当前开发分支：`feature/rora-product-rework-2026-12-12`
+- 分支建立点：`4db1ff94a98adb979efaf9c7635c5dea176e45ba`（`cac217...` 之后仅 docs-only）。
+- 当前工作树包含本轮产品重构的未提交代码、测试与文档；尚未 commit / push / deploy。
 - 2026-12-12 开始本轮文档收口前，远端代码 HEAD：`cac2172154e2f6a9f35a13d9beb9641030ec932d`
 - `cac217...` 已经实际部署到 production；Codex 曾确认运行容器 `f1e9cfc04593`。
 - 当前用户结论：**cac217 的核心代码已经上线，但 Dashboard / Continuity / IO / 设置中心产品验收不通过。**
@@ -19,6 +21,40 @@
 - 本轮新增的权威产品规格：
   - `docs/rora-product-spec-2026-12-12.md`
   - `docs/dashboard-ui-interaction-spec-2026-12-12.md`
+
+### 1.1 2026-12-14 开发实现状态
+
+本节是当前代码事实，取代下文中“下一版待实现”的旧表述；下文 2026-12-12 验收问题仍作为需求来源保留。
+
+已在 `cac217...` 业务基线上实现：
+
+- 可追溯的 8 轮摘要 chunk，包含稳定 ID、session、真实来源消息 IDs/时间、模型及每日正式摘要收口状态。
+- 北京时间每日唯一正式摘要，支持标题/正文、chunk+原文来源、编辑、重新生成、版本和恢复。
+- 日记按自然连续对话段生成，使用规格确定的当天/次日 Prompt，支持人工整理、来源范围、版本、软删除/撤销。
+- 整理进度队列，包含添加日期、预览分段、暂停/继续、失败详情、移除和原子拖动排序。
+- memory / experience / summary chunk / daily summary / diary / topic / todo 统一来源链和 Dashboard 原文查看器。
+- 信息卡四个入口、事实/理解/推断分层、待办完整状态/关联/来源/版本操作。
+- 日历 65/35 主布局、摘要/日记/信/每天一句读取层、话题/待办单一右栏、长正文内滚动。
+- IO 按日快照、固定类型卡、非空 merge/unavailable 规则、分类限频和失败不清空。
+- 设置中心收敛为 8 个唯一分类，IO 普通设置只保留“接收/允许 Rora 使用”，保存条支持修改计数/放弃/保存。
+- 历史资料文件上传/dry-run/核数/快照/apply/rollback 程序路径；未对 production 执行真实迁移。
+- Dashboard 模块 lazy load、可见性轮询、GET inflight 去重、日历层/月份缓存、局部错误保留。
+- Shadow Mind Phase A2 从普通导航隐藏，底层代码/数据保留；自动 continuity / organizer / experience 默认关闭。
+
+本轮验证：
+
+- 服务器现有 Gateway Python 3.12 环境：专项 `124 tests OK (7 skipped)`。
+- 完整无 production DB 回归：`457 tests OK (39 skipped)`。
+- 独立 PostgreSQL 17/pgvector：本轮产品模块 `5/5`；其他 PG 模块此前分离新库执行 `24/24`。
+- JavaScript syntax、HTML parse、437 个 ID 无重复、`git diff --check` 全部通过。
+- 隔离真实浏览器预览：1440 / 1024 / Chrome headless 实际最小 500px，90% / 100% / 110%，大量话题待办、长日记、慢请求、空状态、IO 失败均无 console error/水平溢出。
+
+已知未收口：
+
+- 本机 Chrome headless 将设定 390px 提升为实际 500px；CDP 精确视口路线两次失败后已按停止规则终止。精确 390px 仍需后续在可控浏览器环境复验。
+- production `io-perception-bridge` 当前没有可供 Gateway 调用的 HTTP refresh 入口；Gateway 已提供明确 503/保留旧快照行为，但“手工重新获取”真实部署接线仍是上线前缺口。
+- 历史资料只完成迁移程序和 dry-run 能力，未扫描、预览或写入 production 真实资料。
+- 当前代码未部署；production 仍运行旧 `8d6fee6...`。
 
 ## 2. 2026-12-11/12 部署事实
 

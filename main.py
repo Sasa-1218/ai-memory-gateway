@@ -43,7 +43,7 @@ except Exception:
     jwt = None
     RSAAlgorithm = None
 
-from database import init_tables, close_pool, save_message, search_memories, save_memory, get_all_memories_count, get_recent_memories, get_recent_memories_detail, get_all_memories, get_pool, get_all_memories_detail, update_memory, delete_memory, delete_memories_batch, get_gateway_config, set_gateway_config, get_all_gateway_config, apply_system_prompt_cas, list_system_prompt_snapshots, restore_system_prompt_snapshot_cas, get_conversation_messages, get_partition_conversation_messages, get_recent_conversation_messages, get_last_conversation_message_time, get_push_metadata_since, get_session_cache_state, save_session_cache_state, delete_session_cache_state, save_token_usage, ensure_token_usage_table, get_conversations_paginated, delete_conversation, batch_delete_conversations, merge_sessions_to_target, list_all_session_cache_states, export_all_conversations, import_conversations, get_last_user_content, update_last_assistant_message, db_row_to_message, backfill_memory_embeddings, get_pending_memory_embedding_count, search_conversations, update_message_content, rename_session_id, get_fragments_by_date, get_fragments_by_date_range, create_event_memory, deactivate_memories, promote_to_core, merge_memories, check_duplicate_memory, update_memory_with_layer, get_layer_statistics, cleanup_old_fragments, revert_merge, save_shadow_push_decision, save_shadow_mind_state, get_shadow_mind_state, get_recent_drive_events, settle_shadow_mind_rules, get_shadow_mind_a2_events, get_shadow_mind_history, get_latest_normal_turn_message_ids, get_shadow_mind_event_source_messages, save_io_context_events, get_recent_io_context_events, list_experience_cards, get_experience_card, get_experience_card_source_messages, update_experience_card, get_experience_source_messages, begin_experience_generation_job, fail_experience_generation_job, complete_experience_generation_job, approve_experience_replacement, get_experience_generation_job, claim_experience_auto_batch, finish_experience_auto_batch, get_memories_by_ids_readonly, record_summary_attempt, record_summary_failure, mark_summary_alert_delivered, record_summary_success, get_summary_health_status, record_operational_health_failure, record_operational_health_success, mark_operational_health_alert_delivered, list_operational_health_status, get_latest_io_received_at, save_historical_summary, list_historical_summaries, delete_historical_summary
+from database import init_tables, close_pool, save_message, search_memories, save_memory, get_all_memories_count, get_recent_memories, get_recent_memories_detail, get_all_memories, get_pool, get_all_memories_detail, update_memory, delete_memory, delete_memories_batch, get_gateway_config, set_gateway_config, get_all_gateway_config, apply_system_prompt_cas, list_system_prompt_snapshots, restore_system_prompt_snapshot_cas, get_conversation_messages, get_partition_conversation_messages, get_recent_conversation_messages, get_last_conversation_message_time, get_push_metadata_since, get_session_cache_state, save_session_cache_state, delete_session_cache_state, save_token_usage, ensure_token_usage_table, get_conversations_paginated, delete_conversation, batch_delete_conversations, merge_sessions_to_target, list_all_session_cache_states, export_all_conversations, import_conversations, get_last_user_content, update_last_assistant_message, db_row_to_message, backfill_memory_embeddings, get_pending_memory_embedding_count, search_conversations, update_message_content, rename_session_id, get_fragments_by_date, get_fragments_by_date_range, create_event_memory, deactivate_memories, promote_to_core, merge_memories, check_duplicate_memory, update_memory_with_layer, get_layer_statistics, cleanup_old_fragments, revert_merge, save_shadow_push_decision, save_shadow_mind_state, get_shadow_mind_state, get_recent_drive_events, settle_shadow_mind_rules, get_shadow_mind_a2_events, get_shadow_mind_history, get_latest_normal_turn_message_ids, get_shadow_mind_event_source_messages, save_io_context_events, get_recent_io_context_events, get_latest_io_received_by_type, list_io_daily_snapshot, list_experience_cards, get_experience_card, get_experience_card_source_messages, update_experience_card, get_experience_source_messages, begin_experience_generation_job, fail_experience_generation_job, complete_experience_generation_job, approve_experience_replacement, get_experience_generation_job, claim_experience_auto_batch, finish_experience_auto_batch, get_memories_by_ids_readonly, record_summary_attempt, record_summary_failure, mark_summary_alert_delivered, record_summary_success, get_summary_health_status, record_operational_health_failure, record_operational_health_success, mark_operational_health_alert_delivered, list_operational_health_status, get_latest_io_received_at, save_historical_summary, list_historical_summaries, delete_historical_summary
 import database as _db_module  # 用于 /api/settings 热更新 database.py 全局变量
 from experience_cards import (
     REVIEW_STATUSES,
@@ -86,6 +86,18 @@ from calendar_content import (
     list_daily_quote_assignments,
 )
 from rora_prompt import build_prompt_preview
+from rora_product import (
+    init_product_tables, conversation_day_segments, create_summary_chunk,
+    list_summary_chunks, save_daily_summary, list_daily_summaries,
+    list_daily_summary_versions, restore_daily_summary_version,
+    soft_delete_daily_summary,
+    enqueue_organizer_task, ensure_previous_day_diary_task, list_organizer_tasks,
+    reorder_organizer_tasks,
+    update_organizer_task, set_organizer_task_result,
+    source_messages_for, parse_migration_text, prepare_migration, apply_migration,
+    rollback_migration, verified_messages,
+    DIARY_PROMPT_SAME_DAY, DIARY_PROMPT_NEXT_DAY, DAILY_SUMMARY_PROMPT,
+)
 
 # ============================================================
 # 配置项 —— 全部从环境变量读取，部署时在云平台面板里设置
@@ -137,6 +149,8 @@ STATUS_PUSH_ENABLED = os.getenv("STATUS_PUSH_ENABLED", "false").lower() == "true
 
 # io 感知数据入口密钥：独立于聊天使用的 X-Gateway-Key
 IO_INGEST_SECRET = os.getenv("IO_INGEST_SECRET", "")
+IO_BRIDGE_REFRESH_URL = os.getenv("IO_BRIDGE_REFRESH_URL", "").strip()
+IO_BRIDGE_REFRESH_SECRET = os.getenv("IO_BRIDGE_REFRESH_SECRET", "").strip()
 IO_CONTEXT_INGEST_ENABLED = os.getenv("IO_CONTEXT_INGEST_ENABLED", "true").lower() == "true"
 # 0 = 由设备决定；>0 = 两批 IO 感知写入之间至少间隔 N 秒。
 # Dashboard 只提供这组人类可读档位，避免把任意秒数伪装成产品设置。
@@ -157,7 +171,7 @@ CONTINUITY_MAX_CHARS = max(0, min(int(os.getenv("CONTINUITY_MAX_CHARS", "3500"))
 CONTINUITY_INCLUDE_TOPICS = os.getenv("CONTINUITY_INCLUDE_TOPICS", "true").lower() == "true"
 CONTINUITY_INCLUDE_TODOS = os.getenv("CONTINUITY_INCLUDE_TODOS", "true").lower() == "true"
 DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "true").lower() == "true"
-CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "true").lower() == "true"
+CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "false").lower() == "true"
 CONTINUITY_AUTO_POLL_MINUTES = max(30, min(int(os.getenv("CONTINUITY_AUTO_POLL_MINUTES", "1440")), 10080))
 CONTINUITY_AUTO_SILENCE_MINUTES = max(10, min(int(os.getenv("CONTINUITY_AUTO_SILENCE_MINUTES", "180")), 1440))
 CONTINUITY_AUTO_BATCH_LIMIT = max(8, min(int(os.getenv("CONTINUITY_AUTO_BATCH_LIMIT", "80")), 300))
@@ -584,7 +598,7 @@ async def _initialize_missing_continuity_defaults(db_cfg: dict) -> list[str]:
     defaults = {
         "CONTINUITY_CONTEXT_ENABLED": "true",
         "DIARY_AUTO_SYNC_SUMMARY_ENABLED": "true",
-        "CONTINUITY_AUTO_ORGANIZE_ENABLED": "true",
+        "CONTINUITY_AUTO_ORGANIZE_ENABLED": "false",
         "CONTINUITY_INCLUDE_TOPICS": "true",
         "CONTINUITY_INCLUDE_TODOS": "true",
         "CONTINUITY_AUTO_POLL_MINUTES": "1440",
@@ -658,6 +672,7 @@ async def lifespan(app: FastAPI):
             await init_tables()
             await init_continuity_tables()
             await init_calendar_content_tables()
+            await init_product_tables()
             await ensure_token_usage_table()
             count = await get_all_memories_count()
             print(f"✅ 记忆系统已启动，当前记忆数量：{count}")
@@ -2226,6 +2241,7 @@ async def build_partitioned_messages(
 
     rotation_count = 0
     rotation_failed = False
+    pending_summary_chunks = []
     from partition_checkpoint import capped_rotation_count
     max_rotations = capped_rotation_count(CACHE_MAX_ROTATIONS)
     # Keep Rora chatting while an explicit repair runs, but do not let normal
@@ -2255,8 +2271,29 @@ async def build_partitioned_messages(
             rotation_failed = True
             print("⚠️ 摘要块缺少持久消息ID，停止轮转以免重复记录")
             break
+        previous_checkpoint_user_id = checkpoint_user_id
         checkpoint_user_id = next_checkpoint_user_id
         summary_parts.append(new_summary)
+        chunk_source_ids = [
+            int(message["_history_id"]) for message in a_msgs
+            if message.get("_history_id") is not None
+        ]
+        chunk_times = [message.get("created_at") for message in a_msgs if message.get("created_at")]
+        if not chunk_source_ids or not chunk_times:
+            rotation_failed = True
+            print("⚠️ 摘要块缺少完整来源范围，停止轮转以免生成不可追溯摘要")
+            summary_parts.pop()
+            checkpoint_user_id = previous_checkpoint_user_id
+            break
+        pending_summary_chunks.append({
+            "chunk_id": str(uuid.uuid4()),
+            "source_message_ids": chunk_source_ids,
+            "source_start_at": chunk_times[0],
+            "source_end_at": chunk_times[-1],
+            "generator_model": CACHE_SUMMARY_MODEL,
+            "prompt_version": "summary_chunk_v1",
+            "content": new_summary,
+        })
         rotation_count += 1
 
         a_start_round += X
@@ -2274,6 +2311,7 @@ async def build_partitioned_messages(
             a_start_round = original_a_start_round
             checkpoint_user_id = original_checkpoint_user_id
             rotation_count = 0
+            pending_summary_chunks = []
             rotation_failed = True
             a_end_round = a_start_round + X
             a_round_groups = rounds[a_start_round : a_end_round]
@@ -2293,6 +2331,7 @@ async def build_partitioned_messages(
                 session_id, loaded_summary_parts, loaded_a_start_round,
                 loaded_checkpoint_user_id, summary_parts, a_start_round,
                 checkpoint_user_id, expected_updated_at=loaded_updated_at,
+                new_chunks=pending_summary_chunks,
             )
         except Exception as state_error:
             await _record_summary_failure_safe(
@@ -5282,19 +5321,6 @@ async def io_context_events(request: Request):
     if not IO_CONTEXT_INGEST_ENABLED:
         return JSONResponse(status_code=503, content={"error": "io_context_ingest_disabled"})
 
-    if IO_CONTEXT_INGEST_INTERVAL_SECONDS > 0:
-        latest_received = await get_latest_io_received_at()
-        if latest_received is not None:
-            now_utc = datetime.now(timezone.utc)
-            if latest_received.tzinfo is None:
-                latest_received = latest_received.replace(tzinfo=timezone.utc)
-            elapsed = (now_utc - latest_received.astimezone(timezone.utc)).total_seconds()
-            if elapsed < IO_CONTEXT_INGEST_INTERVAL_SECONDS:
-                return {
-                    "status": "skipped",
-                    "reason": "io_context_interval",
-                    "retry_after_seconds": max(1, int(IO_CONTEXT_INGEST_INTERVAL_SECONDS - elapsed)),
-                }
     try:
         body = await request.json()
     except Exception:
@@ -5312,6 +5338,38 @@ async def io_context_events(request: Request):
     if len(events) > 100:
         return JSONResponse(status_code=413, content={"error": "too_many_events", "max_events": 100})
 
+    # Rate-limit each sensor type independently. A weather upload must not
+    # suppress a later sleep/health upload from the same bridge batch cycle.
+    # A Dashboard manual refresh explicitly bypasses this gate; database merge
+    # rules still prevent empty/failed refreshes from clearing valid values.
+    skipped_event_types = []
+    if IO_CONTEXT_INGEST_INTERVAL_SECONDS > 0 and not _parse_bool(body.get("force_refresh"), False):
+        incoming_types = [
+            _io_request_text((event or {}).get("event_type") or (event or {}).get("type"), 80)
+            for event in events if isinstance(event, dict)
+        ]
+        latest_by_type = await get_latest_io_received_by_type(device_id, incoming_types)
+        now_utc = datetime.now(timezone.utc)
+        accepted_events = []
+        for event in events:
+            event_type = _io_request_text((event or {}).get("event_type") or (event or {}).get("type"), 80)
+            latest_received = latest_by_type.get(event_type)
+            if latest_received is not None:
+                if latest_received.tzinfo is None:
+                    latest_received = latest_received.replace(tzinfo=timezone.utc)
+                elapsed = (now_utc - latest_received.astimezone(timezone.utc)).total_seconds()
+                if elapsed < IO_CONTEXT_INGEST_INTERVAL_SECONDS:
+                    skipped_event_types.append(event_type)
+                    continue
+            accepted_events.append(event)
+        events = accepted_events
+        if not events:
+            return {
+                "status": "skipped",
+                "reason": "io_context_interval",
+                "skipped_event_types": sorted(set(skipped_event_types)),
+            }
+
     try:
         result = await save_io_context_events(
             device_id=device_id,
@@ -5321,6 +5379,7 @@ async def io_context_events(request: Request):
             schema_version=_io_schema_version(body.get("schema_version")),
             events=events,
         )
+        result["skipped_event_types"] = sorted(set(skipped_event_types))
         await _record_operational_success_safe("io_ingest")
     except Exception as io_error:
         await _record_operational_failure_safe(
@@ -7124,6 +7183,9 @@ async def _continuity_auto_tick():
     sid=get_active_session_id()
     if not sid:
         return {"status":"no_session"}
+    # Only when the explicitly persisted automation switch is enabled: enqueue
+    # yesterday once, without generating content or advancing any checkpoint.
+    await ensure_previous_day_diary_task(sid, MEMORY_MODEL)
     pool=await get_pool()
     async with pool.acquire() as conn:
         latest=await conn.fetchrow(
@@ -8635,6 +8697,483 @@ def _parse_bool(val, fallback=False) -> bool:
     if isinstance(val, bool):
         return val
     return str(val).lower() in ("true", "1", "yes")
+
+
+def _product_prompt_text(template: str) -> str:
+    return template.replace("{{char}}", "林星遥").replace("{{user}}", "Sasa")
+
+
+def _product_transcript(messages: list[dict]) -> str:
+    return "\n".join(
+        f"[#{message['id']} {message['role']} {message.get('created_at') or ''}] {message.get('content') or ''}"
+        for message in messages
+    )
+
+
+def _daily_precision_messages(messages: list[dict], has_chunks: bool) -> list[dict]:
+    """Select raw evidence for precision checks without re-sending an unbounded day."""
+    if not has_chunks:
+        selected, chars = [], 0
+        for message in messages:
+            size = len(str(message.get("content") or ""))
+            if selected and chars + size > 100000:
+                break
+            selected.append(message); chars += size
+        return selected
+    signal = re.compile(r"\d|https?://|不是|改成|纠正|确认|决定|约定|必须|不要|待办|下一步|地址|时间|日期")
+    picked = []
+    for index, message in enumerate(messages):
+        if index < 2 or index >= len(messages) - 2 or signal.search(str(message.get("content") or "")):
+            picked.append(message)
+        if len(picked) >= 80 or sum(len(str(item.get("content") or "")) for item in picked) >= 50000:
+            break
+    return picked
+
+
+def _product_json(text: str):
+    raw = str(text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I | re.S).strip()
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=502, detail=f"product_model_invalid_json:{exc.msg}")
+
+
+async def _product_candidate_messages(body: dict) -> tuple[str, list[dict], list[int]]:
+    source_kind = str(body.get("source_kind") or "history")
+    if source_kind == "diary":
+        diary_id = int(body.get("diary_id") or 0)
+        source = await source_messages_for("diary", diary_id)
+        return source["source_session_id"], source["messages"], [diary_id]
+    if source_kind != "history":
+        raise HTTPException(status_code=400, detail="invalid_candidate_source_kind")
+    query = str(body.get("query") or "").strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="history_query_required")
+    session_id = str(body.get("source_session_id") or get_active_session_id())
+    start = str(body.get("start") or "")
+    end = str(body.get("end") or "")
+    first_id = max(0, int(body.get("first_message_id") or 0))
+    last_id = max(0, int(body.get("last_message_id") or 0))
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""SELECT id,session_id,role,content,metadata,model,created_at
+          FROM conversations WHERE session_id=$1 AND content ILIKE '%'||$2||'%'
+            AND ($3::text='' OR (created_at AT TIME ZONE 'Asia/Shanghai')::date >= $3::date)
+            AND ($4::text='' OR (created_at AT TIME ZONE 'Asia/Shanghai')::date <= $4::date)
+            AND ($5::bigint=0 OR id >= $5) AND ($6::bigint=0 OR id <= $6)
+          ORDER BY created_at,id LIMIT 300""", session_id, query, start, end, first_id, last_id)
+    return session_id, [dict(row) for row in rows], []
+
+
+async def _call_product_model(prompt: str, *, use_summary: bool = False) -> tuple[str, dict]:
+    api_url = _summary_api_url() if use_summary else MEMORY_API_BASE_URL
+    api_key = _summary_api_key() if use_summary else MEMORY_API_KEY
+    model = CACHE_SUMMARY_MODEL if use_summary else MEMORY_MODEL
+    if not api_url or not api_key or not model:
+        raise HTTPException(status_code=503, detail="product_model_config_missing")
+    body = {"model": model, "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2, "top_p": 0.9, "stream": False}
+    if not use_summary:
+        _apply_memory_thinking_option(body)
+    async with _httpx_client_for_url(api_url, 180.0) as client:
+        response = await client.post(api_url, headers={
+            "Authorization": f"Bearer {api_key}", "Content-Type": "application/json"
+        }, json=body)
+    response.raise_for_status()
+    data = response.json()
+    text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    if not text:
+        raise HTTPException(status_code=502, detail="product_model_empty_response")
+    return text, {"model": model, "usage": data.get("usage") or {}}
+
+
+@app.get("/api/product/day-preview")
+async def api_product_day_preview(target_date: str, session_id: str = "", gap_minutes: int = 90):
+    sid = session_id or get_active_session_id()
+    try:
+        preview = await conversation_day_segments(sid, target_date, gap_minutes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    preview["daily_summaries"] = await list_daily_summaries(sid, target_date, target_date, 2)
+    preview["diaries"] = await list_diary_entries(target_date, target_date, 100, "active")
+    preview["summary_chunks"] = await list_summary_chunks(sid, target_date, target_date, 100)
+    return preview
+
+
+@app.get("/api/product/summary-chunks")
+async def api_product_summary_chunks(session_id: str = "", start: str = "", end: str = "", limit: int = 200):
+    return {"items": await list_summary_chunks(session_id or get_active_session_id(), start or None, end or None, limit)}
+
+
+@app.get("/api/product/daily-summaries")
+async def api_product_daily_summaries(session_id: str = "", start: str = "", end: str = "", limit: int = 100):
+    return {"items": await list_daily_summaries(session_id or get_active_session_id(), start or None, end or None, limit)}
+
+
+@app.put("/api/product/daily-summaries/{summary_id}")
+async def api_product_update_daily_summary(summary_id: int, request: Request):
+    body = await request.json()
+    current = next((item for item in await list_daily_summaries(limit=1000)
+                    if int(item.get("id") or 0) == summary_id), None)
+    if not current:
+        raise HTTPException(status_code=404, detail="daily_summary_not_found")
+    merged = {**current, **body, "creation_source": "manual_edit"}
+    try:
+        return {"item": await save_daily_summary(merged, reason="manual_edit")}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/product/daily-summaries/{summary_id}/versions")
+async def api_product_daily_summary_versions(summary_id: int, limit: int = 50):
+    return {"items": await list_daily_summary_versions(summary_id, limit)}
+
+
+@app.post("/api/product/daily-summaries/{summary_id}/restore/{version}")
+async def api_product_restore_daily_summary(summary_id: int, version: int, request: Request):
+    body = await request.json()
+    if str(body.get("confirm") or "") != "确认恢复版本":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    item = await restore_daily_summary_version(summary_id, version)
+    if not item:
+        raise HTTPException(status_code=404, detail="version_or_summary_not_found")
+    return {"item": item}
+
+
+@app.post("/api/product/daily-summaries/{summary_id}/delete")
+async def api_product_delete_daily_summary(summary_id: int, request: Request):
+    body = await request.json()
+    item = await soft_delete_daily_summary(summary_id, bool(body.get("deleted", True)))
+    if not item:
+        raise HTTPException(status_code=404, detail="daily_summary_not_found")
+    return {"item": item}
+
+
+@app.post("/api/product/daily-summaries/generate")
+async def api_product_generate_daily_summary(request: Request):
+    body = await request.json()
+    sid = str(body.get("source_session_id") or get_active_session_id())
+    target_date = str(body.get("summary_date") or "")
+    try:
+        preview = await conversation_day_segments(sid, target_date, int(body.get("gap_minutes") or 90))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    source_ids = [item for segment in preview["segments"] for item in segment["source_message_ids"]]
+    if not source_ids:
+        raise HTTPException(status_code=409, detail="day_has_no_source_messages")
+    messages = await verified_messages(sid, source_ids)
+    chunks = await list_summary_chunks(sid, target_date, target_date, 200)
+    precision_messages = _daily_precision_messages(messages, bool(chunks))
+    chunk_text = "\n\n".join(
+        f"[小摘要 {item['chunk_id']}]\n{item['content']}" for item in chunks
+    ) or "（当天没有可用的小摘要，直接以原文为准）"
+    prompt = (DAILY_SUMMARY_PROMPT + "\n\n日期：" + target_date +
+              "\n\n小摘要索引：\n" + chunk_text +
+              f"\n\n已核实原文复核片段（{len(precision_messages)}/{len(messages)} 条；完整来源 ID 仍由程序保存）：\n" +
+              _product_transcript(precision_messages))
+    text, meta = await _call_product_model(prompt, use_summary=True)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    title = lines[0].lstrip("# ")[:180] if lines else "当日摘要"
+    content = "\n".join(lines[1:]).strip() if len(lines) > 1 else text
+    item = await save_daily_summary({
+        "source_session_id": sid, "summary_date": target_date, "title": title,
+        "content": content, "source_message_ids": source_ids,
+        "summary_chunk_ids": [int(chunk["id"]) for chunk in chunks],
+        "generator_model": meta["model"], "creation_source": "ai_manual",
+    }, reason="ai_regenerate" if body.get("replace") else "ai_generate")
+    if meta["usage"]:
+        try:
+            await save_token_usage(sid, meta["model"], int(meta["usage"].get("prompt_tokens") or 0),
+                int(meta["usage"].get("completion_tokens") or 0), int(meta["usage"].get("total_tokens") or 0),
+                usage_type="daily_summary")
+        except Exception:
+            pass
+    return {"item": item, "source_preview": preview}
+
+
+@app.post("/api/product/diary/preview")
+async def api_product_diary_preview(request: Request):
+    body = await request.json()
+    try:
+        return await conversation_day_segments(
+            str(body.get("source_session_id") or get_active_session_id()),
+            body.get("target_date"), int(body.get("gap_minutes") or 90),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/product/diary/generate")
+async def api_product_diary_generate(request: Request):
+    body = await request.json()
+    sid = str(body.get("source_session_id") or get_active_session_id())
+    target_date = str(body.get("target_date") or "")
+    try:
+        preview = await conversation_day_segments(sid, target_date, int(body.get("gap_minutes") or 90))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    wanted = body.get("segments")
+    selected = preview["segments"] if not isinstance(wanted, list) else [
+        segment for segment in preview["segments"] if segment["segment"] in wanted
+    ]
+    if not selected:
+        raise HTTPException(status_code=409, detail="no_verified_segments_selected")
+    mode = str(body.get("mode") or "next_day")
+    template = DIARY_PROMPT_SAME_DAY if mode == "same_day" else DIARY_PROMPT_NEXT_DAY
+    created = []
+    for segment in selected:
+        messages = await verified_messages(sid, segment["source_message_ids"])
+        prompt = (_product_prompt_text(template) + "\n\n日期：" + target_date +
+                  f"\n来源范围：{segment['start_time']}–{segment['end_time']}，{segment['message_count']} 条消息" +
+                  "\n\n原始对话：\n" + _product_transcript(messages))
+        content, meta = await _call_product_model(prompt)
+        item = await create_diary_entry({
+            "source_session_id": sid, "date_start": target_date, "date_end": target_date,
+            "content": content, "source_message_ids": segment["source_message_ids"],
+            "source_kind": "conversation_segment", "creation_source": "ai_manual",
+            "generator_model": meta["model"], "source_status": "verified",
+        })
+        created.append(item)
+    return {"items": created, "source_preview": preview}
+
+
+@app.get("/api/product/organizer-tasks")
+async def api_product_organizer_tasks(limit: int = 200):
+    return {"items": await list_organizer_tasks(limit)}
+
+
+@app.post("/api/product/organizer-tasks")
+async def api_product_create_organizer_task(request: Request):
+    body = await request.json()
+    try:
+        item = await enqueue_organizer_task(
+            str(body.get("task_kind") or "diary"),
+            str(body.get("source_session_id") or get_active_session_id()),
+            body.get("target_date"), str(body.get("generator_model") or MEMORY_MODEL),
+            int(body.get("gap_minutes") or 90),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"item": item}
+
+
+@app.put("/api/product/organizer-tasks/reorder")
+async def api_product_reorder_organizer_tasks(request: Request):
+    body = await request.json()
+    try:
+        items = await reorder_organizer_tasks(body.get("task_ids") or [])
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"items": items}
+
+
+@app.put("/api/product/organizer-tasks/{task_id}")
+async def api_product_update_organizer_task(task_id: int, request: Request):
+    body = await request.json()
+    try:
+        item = await update_organizer_task(task_id, str(body.get("action") or ""), body.get("priority"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not item:
+        raise HTTPException(status_code=404, detail="organizer_task_not_found")
+    return {"item": item}
+
+
+@app.post("/api/product/organizer-tasks/{task_id}/run")
+async def api_product_run_organizer_task(task_id: int):
+    task = next((item for item in await list_organizer_tasks(1000)
+                 if int(item.get("id") or 0) == task_id), None)
+    if not task:
+        raise HTTPException(status_code=404, detail="organizer_task_not_found")
+    if task["status"] not in {"waiting", "failed", "paused"}:
+        raise HTTPException(status_code=409, detail="organizer_task_not_runnable")
+    await set_organizer_task_result(task_id, "processing")
+    try:
+        if task["task_kind"] == "diary":
+            created = []
+            for segment in task.get("segments") or []:
+                messages = await verified_messages(task["source_session_id"], segment["source_message_ids"])
+                prompt = (_product_prompt_text(DIARY_PROMPT_NEXT_DAY) +
+                    "\n\n日期：" + str(task["target_date"]) +
+                    f"\n来源范围：{segment['start_time']}–{segment['end_time']}，{segment['message_count']} 条消息" +
+                    "\n\n原始对话：\n" + _product_transcript(messages))
+                content, meta = await _call_product_model(prompt)
+                created.append(await create_diary_entry({
+                    "source_session_id": task["source_session_id"],
+                    "date_start": task["target_date"], "date_end": task["target_date"],
+                    "content": content, "source_message_ids": segment["source_message_ids"],
+                    "source_kind": "conversation_segment", "creation_source": "ai_manual_queue",
+                    "generator_model": meta["model"], "source_status": "verified"}))
+            result = {"items": created}
+        elif task["task_kind"] == "daily_summary":
+            class _TaskRequest:
+                async def json(self):
+                    return {"source_session_id": task["source_session_id"],
+                            "summary_date": str(task["target_date"])}
+            result = await api_product_generate_daily_summary(_TaskRequest())
+        else:
+            messages = await verified_messages(task["source_session_id"], task["source_message_ids"])
+            prompt = """从下面真实聊天中预览持续信息卡与待办候选。只输出 JSON：
+{"topics":[{"title":"","current_state":"","key_facts":[],"next_steps":[],"rora_understanding":"","ai_inferences":[],"action":"create|ignore"}],"todos":[{"title":"","details":"","status":"pending|needs_confirmation","action":"create|ignore"}]}。不要硬凑。\n\n""" + _product_transcript(messages)
+            text, meta = await _call_product_model(prompt)
+            result = {**_product_json(text), "source_session_id": task["source_session_id"],
+                      "source_message_ids": task["source_message_ids"], "model": meta["model"],
+                      "requires_confirmation": True}
+        item = await set_organizer_task_result(task_id, "completed", result)
+        return {"item": item, "result": result}
+    except Exception as exc:
+        await set_organizer_task_result(task_id, "failed", error=f"{type(exc).__name__}:{exc}")
+        raise
+
+
+@app.get("/api/product/sources/{kind}/{object_id}")
+async def api_product_sources(kind: str, object_id: int):
+    try:
+        return await source_messages_for(kind, object_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/product/io/snapshot")
+async def api_product_io_snapshot(target_date: str, device_id: str = ""):
+    try:
+        selected = date_cls.fromisoformat(target_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="valid_date_required")
+    rows = await list_io_daily_snapshot(selected, device_id)
+    items = []
+    for row in rows:
+        item = dict(row)
+        for key in ("snapshot_date", "observed_at", "updated_at"):
+            if item.get(key):
+                item[key] = item[key].isoformat()
+        item["payload"] = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        items.append(item)
+    return {"target_date": target_date, "items": items}
+
+
+@app.post("/api/product/io/refresh")
+async def api_product_io_refresh(request: Request):
+    """Ask the existing bridge to perform a real one-shot collection.
+
+    The Gateway never fabricates an updated snapshot.  Deployments without a
+    configured bridge webhook return an explicit unavailable response and keep
+    the last valid daily snapshot untouched.
+    """
+    if not IO_BRIDGE_REFRESH_URL:
+        raise HTTPException(status_code=503, detail="io_bridge_refresh_not_configured")
+    body = await request.json()
+    target_date = str(body.get("target_date") or date_cls.today().isoformat())
+    try:
+        date_cls.fromisoformat(target_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="valid_date_required")
+    headers = {"Content-Type": "application/json"}
+    if IO_BRIDGE_REFRESH_SECRET:
+        headers["X-IO-Bridge-Key"] = IO_BRIDGE_REFRESH_SECRET
+    try:
+        async with httpx.AsyncClient(timeout=90.0, trust_env=False) as client:
+            response = await client.post(IO_BRIDGE_REFRESH_URL, headers=headers,
+                json={"target_date": target_date, "force_refresh": True})
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"io_bridge_refresh_failed:{type(exc).__name__}")
+    return {"requested": True, "target_date": target_date,
+            "bridge_status": response.status_code}
+
+
+@app.post("/api/product/migrations/preview")
+async def api_product_migration_preview(request: Request):
+    body = await request.json()
+    try:
+        return parse_migration_text(str(body.get("kind") or ""), str(body.get("text") or ""),
+                                    str(body.get("source_name") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/product/migrations/prepare")
+async def api_product_migration_prepare(request: Request):
+    body = await request.json()
+    try:
+        return await prepare_migration(str(body.get("kind") or ""), str(body.get("text") or ""),
+            str(body.get("source_name") or ""), get_active_session_id())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/product/migrations/{batch_id}/apply")
+async def api_product_migration_apply(batch_id: str, request: Request):
+    body = await request.json()
+    if str(body.get("confirm") or "") != "确认执行迁移":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    try:
+        return await apply_migration(batch_id, str(body.get("plan_hash") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/product/migrations/{batch_id}/rollback")
+async def api_product_migration_rollback(batch_id: str, request: Request):
+    body = await request.json()
+    if str(body.get("confirm") or "") != "确认回滚迁移":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    try:
+        return await rollback_migration(batch_id, str(body.get("plan_hash") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/product/topic-todo-candidates/preview")
+async def api_product_topic_todo_candidates(request: Request):
+    body = await request.json()
+    session_id, messages, diary_ids = await _product_candidate_messages(body)
+    if not messages:
+        return {"source_session_id": session_id, "source_message_ids": [],
+                "diary_entry_ids": diary_ids, "matches": [], "topics": [], "todos": []}
+    existing_topics = await list_topic_cards(limit=100)
+    existing_index = "\n".join(
+        f"- topic_id={item['topic_id']}；标题={item['title']}；当前状态={item.get('current_state') or ''}"
+        for item in existing_topics
+    ) or "（没有已有信息卡）"
+    prompt = """根据已核实的原始聊天，预览可以新建或更新的持续信息卡，以及真正需要继续处理的待办。
+只输出 JSON：{"topics":[{"topic_id":"更新已有卡时必须填；新建留空","title":"","background":"","current_state":"","key_facts":[],"key_progress":[],"pending_questions":[],"next_steps":[],"rora_understanding":"","ai_inferences":[],"action":"create|update|ignore"}],"todos":[{"title":"","details":"","status":"pending|needs_confirmation","action":"create|ignore"}]}。
+事实与 Rora 的理解/推断必须分开；没有必要建立的项目不要硬凑。不要输出来源 ID，来源由程序绑定。\n\n原始聊天：\n""" + _product_transcript(messages)
+    prompt += "\n\n已有信息卡（相同事情优先 update，不重复新建）：\n" + existing_index
+    text, meta = await _call_product_model(prompt)
+    result = _product_json(text)
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=502, detail="product_model_object_required")
+    source_ids = [int(message["id"]) for message in messages]
+    return {"source_session_id": session_id, "source_message_ids": source_ids,
+            "source_start_at": messages[0]["created_at"].isoformat(),
+            "source_end_at": messages[-1]["created_at"].isoformat(),
+            "diary_entry_ids": diary_ids, "matches": messages,
+            "topics": result.get("topics") if isinstance(result.get("topics"), list) else [],
+            "todos": result.get("todos") if isinstance(result.get("todos"), list) else [],
+            "model": meta["model"]}
+
+
+@app.post("/api/product/topic-todo-candidates/confirm")
+async def api_product_confirm_topic_todo_candidates(request: Request):
+    body = await request.json()
+    if str(body.get("confirm") or "") != "确认保存候选":
+        raise HTTPException(status_code=400, detail="confirmation_required")
+    common = {"source_session_id": str(body.get("source_session_id") or ""),
+              "source_message_ids": body.get("source_message_ids") or [],
+              "diary_entry_ids": body.get("diary_entry_ids") or [],
+              "generator_model": str(body.get("model") or ""),
+              "creation_source": str(body.get("creation_source") or "ai_candidate_confirm")}
+    topics, todos = [], []
+    for candidate in body.get("topics") or []:
+        if isinstance(candidate, dict) and candidate.get("action") != "ignore":
+            topics.append(await upsert_topic_card({**candidate, **common}, "ai_candidate_confirm"))
+    for candidate in body.get("todos") or []:
+        if isinstance(candidate, dict) and candidate.get("action") != "ignore":
+            todos.append(await upsert_todo({**candidate, **common}, "ai_candidate_confirm"))
+    return {"topics": topics, "todos": todos}
 
 
 @app.get("/api/continuity/diary")

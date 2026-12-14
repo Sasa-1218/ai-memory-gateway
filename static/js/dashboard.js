@@ -45,6 +45,8 @@ let experienceCards = [];
 let currentExperienceCardId = null;
 let experiencePreviewMessages = [];
 let memoryInspectorRunning = false;
+let _activeDashboardSection = '';
+let _dashboardPollTimer = null;
 
 const LAYER_NAMES = {
     1: '碎片',
@@ -74,20 +76,16 @@ document.addEventListener('DOMContentLoaded', () => {
     initTabs();
     // 加载记忆数据
     loadMemories();
-    // 加载主动推送投递状态
-    loadPushStatus();
-    setInterval(loadPushStatus, 60000);
-    loadSummaryHealth();
-    setInterval(loadSummaryHealth, 60000);
-    loadSystemHealth();
-    setInterval(loadSystemHealth, 60000);
-    loadMemoryExtractionTrail();
-    setInterval(loadMemoryExtractionTrail, 60000);
-    loadIoContextTrail();
-    setInterval(loadIoContextTrail, 60000);
-    // 加载导出统计
-    loadExportStats();
+    _activeDashboardSection=document.querySelector('.section.active')?.id?.replace('section-','')||'memories';
+    _dashboardPollTimer=setInterval(pollVisibleDashboardSection,60000);
 });
+
+function pollVisibleDashboardSection() {
+    if(document.hidden) return;
+    const loaders={push:loadPushStatus,threads:loadSummaryHealth,health:loadSystemHealth,
+        'memory-extraction':loadMemoryExtractionTrail,'io-context':loadIoContextTrail};
+    const loader=loaders[_activeDashboardSection]; if(loader) loader();
+}
 
 function applyDashboardTheme(theme) {
     const selected = theme === 'base' ? 'base' : 'memory-garden';
@@ -152,6 +150,7 @@ function initNavigation() {
 }
 
 function switchSection(name) {
+    _activeDashboardSection=name;
     // 更新导航激活状态
     document.querySelectorAll('.nav-item[data-section]').forEach(item => {
         item.classList.toggle('active', item.dataset.section === name);
@@ -179,7 +178,7 @@ function switchSection(name) {
         loadMemoryExtractionTrail();
     }
     if (name === 'io-context') {
-        loadIoContextTrail();
+        loadIoContextTrail().finally(() => selectIoSnapshotOffset(0));
     }
     if (name === 'shadow-mind') {
         loadShadowMind();
@@ -193,6 +192,72 @@ function switchSection(name) {
         switchSettingsGroup(_activeSettingsGroup || 'home');
     }
     if (name === 'threads') arrangeSummaryManagement();
+}
+
+const _IO_TYPE_LABELS={activity:'活动',location:'位置',weather:'天气',steps:'步数 / 运动',exercise:'运动',sleep:'睡眠',health:'健康',vitals:'健康指标',device:'设备',motion:'活动状态',workout:'训练',now:'当前状态'};
+let _ioSnapshotSelectedDate='';
+function _beijingOffsetYmd(offset) {
+    const base=_parseYmd(_beijingTodayYmd()); base.setUTCDate(base.getUTCDate()+Number(offset||0)); return _ymdUTC(base);
+}
+function selectIoSnapshotOffset(offset) {
+    const ymd=_beijingOffsetYmd(offset); const input=document.getElementById('ioSnapshotDate'); if(input) input.value=ymd; loadIoDailySnapshot(ymd);
+}
+function _ioPrimaryValue(type,payload) {
+    if(type==='weather'&&payload?.temperature&&payload?.condition) return String(payload.temperature)+' · '+String(payload.condition);
+    const keys={sleep:['duration_text','duration','sleep_duration','hours'],weather:['temperature','summary','condition'],steps:['steps','count'],exercise:['minutes','duration','summary'],health:['summary','heart_rate'],vitals:['heart_rate','summary'],location:['name','label','city'],activity:['summary','state'],motion:['state','summary'],device:['battery','summary'],now:['summary','value']};
+    for(const key of (keys[type]||[])) if(payload?.[key]!==undefined&&payload[key]!==null&&payload[key]!=='') return String(payload[key]);
+    const first=Object.entries(payload||{}).find(([,value])=>value!==null&&value!==''&&typeof value!=='object'); return first?String(first[1]):'已收到';
+}
+function _ioSecondaryValue(type,payload) {
+    if(type==='sleep') return payload?.window||payload?.time_range||payload?.sleep_window||'';
+    if(type==='weather'&&payload?.summary) return payload.summary;
+    if(type==='steps'&&payload?.distance) return '距离 '+payload.distance;
+    if(type==='exercise'&&payload?.kind) return payload.kind;
+    return '';
+}
+function _ioUpdateLabel(value) {
+    if(!value) return '更新时间未记录';
+    const date=new Date(value); if(Number.isNaN(date.getTime())) return String(value);
+    const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(date);
+    const time=date.toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false});
+    return (day===_beijingTodayYmd()?'今日':day)+' '+time+'更新';
+}
+async function loadIoDailySnapshot(ymd) {
+    _ioSnapshotSelectedDate=ymd||_beijingTodayYmd(); const grid=document.getElementById('ioDailySnapshot'); if(!grid) return;
+    const badge=document.getElementById('ioContextBadge'); const desc=document.getElementById('ioContextDesc');
+    if(badge){badge.textContent='读取中';badge.classList.remove('ok','warn');}
+    if(desc) desc.textContent='正在读取 '+_ioSnapshotSelectedDate+' 的当前有效生活感知快照。';
+    grid.innerHTML='<div class="local-loading">正在读取 '+continuityEscape(_ioSnapshotSelectedDate)+'</div>';
+    try {
+        const data=await continuityJson('/api/product/io/snapshot?target_date='+encodeURIComponent(_ioSnapshotSelectedDate));
+        const byType=new Map((data.items||[]).map(item=>[item.event_type,item]));
+        const types=['activity','location','weather','steps','exercise','sleep','health','device'];
+        const available=types.filter(type=>byType.get(type)?.status==='available').length;
+        const isToday=_ioSnapshotSelectedDate===_beijingTodayYmd();
+        if(badge){badge.textContent=available?(available+'/'+types.length+' 类已收到'):'暂无记录';badge.classList.add(available?'ok':'warn');}
+        if(desc) desc.textContent=available
+            ? (isToday?'今天':'所选日期')+'已收到 '+available+' 类有效状态；缺失类型不会冒用其他日期的数值。'
+            : (isToday?'今天尚未收到有效生活感知。':'这一天没有有效生活感知记录。');
+        grid.innerHTML=types.map(type=>{
+            const item=byType.get(type); const label=_IO_TYPE_LABELS[type]||type;
+            if(!item) return '<article class="io-snapshot-card empty"><b>'+label+'</b><strong>'+(_ioSnapshotSelectedDate===_beijingTodayYmd()?'今天尚未收到':'这一天没有记录')+'</strong></article>';
+            const unavailable=item.status!=='available';
+            const secondary=unavailable?'':_ioSecondaryValue(type,item.payload);
+            return '<article class="io-snapshot-card'+(unavailable?' empty':'')+'"><b>'+label+'</b><strong>'+continuityEscape(unavailable?'不可用':_ioPrimaryValue(type,item.payload))+'</strong>'+(secondary?'<span>'+continuityEscape(secondary)+'</span>':'')+'<small>'+continuityEscape(_ioUpdateLabel(item.observed_at))+(item.permission_state?' · '+continuityEscape(item.permission_state):'')+'</small></article>';
+        }).join('');
+    } catch(e) {
+        if(badge){badge.textContent='读取异常';badge.classList.remove('ok');badge.classList.add('warn');}
+        if(desc) desc.textContent='快照读取失败，不会清除已显示的有效状态。';
+        if(!grid.children.length) grid.innerHTML='<div class="error-state">快照读取失败：'+continuityEscape(e.message)+'</div>';
+    }
+}
+async function refreshIoSnapshot() {
+    const button=document.getElementById('ioRefreshButton'); if(button) button.disabled=true;
+    try {
+        await continuityJson('/api/product/io/refresh',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:_ioSnapshotSelectedDate||_beijingTodayYmd()})});
+        await new Promise(resolve=>setTimeout(resolve,1200)); await loadIoDailySnapshot(_ioSnapshotSelectedDate);
+    } catch(e) { const grid=document.getElementById('ioDailySnapshot'); if(grid) grid.insertAdjacentHTML('afterbegin','<div class="error-state">重新获取失败，旧值已保留：'+continuityEscape(e.message)+'</div>'); }
+    finally { if(button) button.disabled=false; }
 }
 
 function arrangeSummaryManagement() {
@@ -892,12 +957,6 @@ async function loadIoContextTrail() {
         const data = await response.json();
         const list = Array.isArray(data.items) ? data.items : [];
         const counts = data.category_counts || {};
-        badge.classList.remove('ok', 'warn');
-        badge.textContent = list.length ? '最近有事件' : '暂无记录';
-        badge.classList.add(list.length ? 'ok' : 'warn');
-        desc.textContent = list.length
-            ? `最近 ${list.length} 条 IO 感知事件已入库。这里同时显示原始字段摘要和加工预览；当前仍未接入聊天。`
-            : '当前没有最近 io 事件，或 io 桥接还未收到数据。';
         const chips = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([category, count]) =>
             `<span style="display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border:1px solid var(--border-color); border-radius:999px; font-size:12px; color:var(--text-muted);">${escapeHtml(ioCategoryLabel(category))} · ${Number(count)}</span>`
         ).join('');
@@ -934,12 +993,8 @@ async function loadIoContextTrail() {
             </article>
         `).join('') : '<div class="inspector-muted">暂无最近 io 事件。</div>';
     } catch (error) {
-        badge.textContent = '读取异常';
-        badge.classList.remove('ok');
-        badge.classList.add('warn');
-        desc.textContent = 'IO 数据流读取失败，请稍后刷新。';
         summary.innerHTML = '';
-        items.innerHTML = '';
+        items.innerHTML = '<div class="inspector-muted">原始事件技术详情读取失败；不影响上方按日快照。</div>';
     }
 }
 
@@ -3852,19 +3907,25 @@ function updateBackfillProgress(done, total) {
 // ============================================
 function continuityEscape(value) { return escapeHtml(String(value ?? '')); }
 
+const _continuityInflight=new Map();
 async function continuityJson(url, options={}) {
-    const response = await fetch(url, {cache:'no-store', ...options});
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.detail || data.error || ('HTTP ' + response.status));
-    return data;
+    const method=String(options.method||'GET').toUpperCase();
+    if(method==='GET'&&_continuityInflight.has(url)) return _continuityInflight.get(url);
+    const request=(async()=>{const response=await fetch(url,{cache:'no-store',...options});const data=await response.json();if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:(data.error||('HTTP '+response.status)));return data;})();
+    if(method==='GET') _continuityInflight.set(url,request);
+    try{return await request;}finally{if(method==='GET')_continuityInflight.delete(url);}
 }
 
 let _continuityDiaryItems = [];
+let _dailySummaryItems = [];
 let _continuityCalendarMonth = null;
 let _continuitySelectedDate = null;
 let _calendarLayer = 'summary';
 let _calendarLetters = [];
 let _calendarQuotes = [];
+const _calendarLoadedRanges = {};
+let _continuityTopics = [];
+let _continuityTodos = [];
 
 function _beijingTodayYmd() {
     return new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -3891,22 +3952,30 @@ function _calendarMonthRange() {
 function _calendarItemsForDate(ymd) {
     if(_calendarLayer==='letters') return _calendarLetters.filter(x=>x.display_date===ymd);
     if(_calendarLayer==='quotes') return _calendarQuotes.filter(x=>x.display_date===ymd);
-    return _continuityDiaryItems.filter(x=>_diaryCoversDate(x,ymd));
+    if(_calendarLayer==='diary') return _continuityDiaryItems.filter(x=>_diaryCoversDate(x,ymd));
+    return _dailySummaryItems.filter(x=>x.summary_date===ymd);
 }
-async function loadCalendarLayerContent(render=true) {
-    if(_calendarLayer==='summary') {
-        if(render){renderContinuityCalendar();renderContinuitySelectedDay();}
-        return;
-    }
+async function loadCalendarLayerContent(render=true, force=false) {
     const range=_calendarMonthRange();
+    const rangeKey=range.start+'|'+range.end;
     try {
-        if(_calendarLayer==='letters') {
+        if(!force&&_calendarLoadedRanges[_calendarLayer]===rangeKey) {
+            if(render){renderContinuityCalendar();renderContinuitySelectedDay();}
+            return;
+        } else if(_calendarLayer==='summary') {
+            const data=await continuityJson('/api/product/daily-summaries?start='+range.start+'&end='+range.end+'&limit=100');
+            _dailySummaryItems=data.items||[];
+        } else if(_calendarLayer==='diary') {
+            const data=await continuityJson('/api/continuity/diary?start='+range.start+'&end='+range.end+'&limit=500');
+            _continuityDiaryItems=data.items||[];
+        } else if(_calendarLayer==='letters') {
             const data=await continuityJson('/api/calendar/letters?start='+range.start+'&end='+range.end+'&limit=500');
             _calendarLetters=data.items||[];
         } else {
             const data=await continuityJson('/api/calendar/daily-quotes?start='+range.start+'&end='+range.end);
             _calendarQuotes=data.items||[];
         }
+        _calendarLoadedRanges[_calendarLayer]=rangeKey;
     } catch(e) {
         const el=document.getElementById('continuityPreview');
         if(el) el.textContent='日历内容读取失败：'+e.message;
@@ -3914,13 +3983,13 @@ async function loadCalendarLayerContent(render=true) {
     if(render){renderContinuityCalendar();renderContinuitySelectedDay();}
 }
 async function selectCalendarLayer(layer) {
-    if(!['summary','letters','quotes'].includes(layer)) return;
+    if(!['summary','diary','letters','quotes'].includes(layer)) return;
     _calendarLayer=layer;
-    ['summary','letters','quotes'].forEach(name=>{
+    ['summary','diary','letters','quotes'].forEach(name=>{
         const id='calendarLayer'+name[0].toUpperCase()+name.slice(1);
         document.getElementById(id)?.classList.toggle('active',name===layer);
     });
-    const hints={summary:'点左侧日期查看当天被摘要记录下来的内容。',letters:'点左侧日期查看林星遥写给你的信。',quotes:'一句话在当前轮转周期内固定；所有句子都会依次出现一遍，再进入下一次随机轮转。'};
+    const hints={summary:'每天最多一份正式摘要，可查看真实来源和修改记录。',diary:'一天可以有多篇日记，按自然连续聊天段整理。',letters:'点左侧日期查看林星遥写给你的信。',quotes:'一句话在当前轮转周期内固定；所有句子都会依次出现一遍，再进入下一次随机轮转。'};
     const hint=document.getElementById('calendarLayerDetailHint');
     if(hint) hint.textContent=hints[layer];
     await loadCalendarLayerContent(true);
@@ -3975,18 +4044,20 @@ function renderContinuityCalendar() {
         const date=new Date(start.getTime()+i*86400000);
         const ymd=_ymdUTC(date);
         const items=_calendarItemsForDate(ymd);
+        const diaryCount=_continuityDiaryItems.filter(x=>_diaryCoversDate(x,ymd)).length;
         const cls=['summary-day'];
         if(date.getUTCMonth()!==m) cls.push('is-other');
         if(ymd===today) cls.push('is-today');
         if(ymd===_continuitySelectedDate) cls.push('is-selected');
         const tags=items.slice(0,2).map((x,itemIndex)=>{
-            const range=_calendarLayer==='summary'&&(x.date_end||x.date_start)!==(x.date_start||'');
-            const label=(_calendarLayer==='quotes'?(x.quote_text||'一句话'):(x.title||'摘要')).replace(/[【】]/g,'').slice(0,14);
+            const range=_calendarLayer==='diary'&&(x.date_end||x.date_start)!==(x.date_start||'');
+            const label=(_calendarLayer==='quotes'?(x.quote_text||'一句话'):(x.title||(_calendarLayer==='diary'?'日记':'摘要'))).replace(/[【】]/g,'').slice(0,14);
             const tone=range||_calendarLayer==='quotes'?'yellow':(_calendarLayer==='letters'?'blue':(itemIndex%2?'blue':'purple'));
             return '<span class="summary-day-tag tone-'+tone+(range?' range':'')+'">'+continuityEscape(label)+'</span>';
         }).join('');
         html+='<button type="button" class="'+cls.join(' ')+'" onclick="selectContinuityDate(\''+ymd+'\')">'+
               '<span class="summary-day-number">'+date.getUTCDate()+'</span>'+
+              (diaryCount?'<span class="summary-day-diary-count" title="'+diaryCount+' 篇日记">'+diaryCount+'</span>':'')+
               (items.length?'<div class="summary-day-tags">'+tags+(items.length>2?'<span class="summary-day-tag">+'+(items.length-2)+' 段</span>':'')+'</div>':'')+
               '</button>';
     }
@@ -4009,15 +4080,37 @@ function renderContinuitySelectedDay() {
         box.innerHTML=items.map(x=>'<div class="summary-entry"><div class="summary-entry-title">今天的一句话</div><div class="summary-entry-text">'+continuityEscape(x.quote_text)+'</div><div class="summary-meta">本周期第 '+(Number(x.position)+1)+' 张 · 刷新页面不会改变</div></div>').join('')||'<div class="summary-empty">还没有导入每天一句话。</div>';
         return;
     }
+    if(_calendarLayer==='summary') {
+        box.innerHTML=items.map(x =>
+            '<article class="summary-entry"><div class="summary-entry-title">'+continuityEscape(x.title||'当日摘要')+'</div>'+
+            '<div class="summary-meta">'+continuityEscape(x.generator_model||'未记录模型')+' · '+Number((x.source_message_ids||[]).length)+' 条来源消息 · '+continuityEscape(x.creation_source||'')+'</div>'+
+            '<div class="summary-entry-text">'+continuityEscape(x.content)+'</div><div class="memory-actions">'+
+            '<button class="btn btn-sm btn-info" onclick="openContinuityEdit(\'daily_summary\','+x.id+')">编辑</button>'+
+            '<button class="btn btn-sm btn-info" onclick="regenerateDailySummary(\''+ymd+'\')">重新生成</button>'+
+            '<button class="btn btn-sm btn-info" onclick="openSourceViewer(\'daily_summary\','+x.id+')">查看来源聊天</button>'+
+            '<button class="btn btn-sm btn-history" onclick="showDailySummaryVersions('+x.id+')">修改记录 '+Number(x.version||1)+'</button></div></article>'
+        ).join('') || '<div class="summary-empty">这一天还没有正式摘要。<button class="btn btn-sm btn-primary" onclick="generateDailySummary(\''+ymd+'\')">整理这一天</button></div>';
+        return;
+    }
     box.innerHTML=items.map(x =>
         '<div class="summary-entry">'+
-        '<div class="summary-entry-title">'+continuityEscape(x.title||'当日摘要')+'</div>'+
+        '<div class="summary-entry-title">'+continuityEscape(x.title||'日记')+'</div>'+
+        '<div class="summary-meta">'+continuityEscape(_diaryTimeRange(x))+' · '+Number((x.source_message_ids||[]).length)+' 条来源消息 · '+continuityEscape(x.generator_model||'未记录模型')+' · '+continuityEscape(_creationSourceLabel(x.creation_source))+(Number(x.version||1)>1?' · 已人工修改':'')+'</div>'+
         (x.date_end!==x.date_start?'<div class="summary-meta">跨日摘要 · '+continuityEscape(x.date_start)+' 至 '+continuityEscape(x.date_end)+'</div>':'')+
         '<div class="summary-entry-text">'+continuityEscape(x.content)+'</div>'+
-        '<div class="memory-actions" style="margin-top:8px;">'+((x.source_message_ids||[]).length?'<button class="btn btn-sm btn-info" onclick="regenerateDiaryEntry('+x.id+')">按原聊天重新生成</button>':'')+
+        '<div class="memory-actions" style="margin-top:8px;"><button class="btn btn-sm btn-info" onclick="openContinuityEdit(\'diary\','+x.id+')">编辑</button><button class="btn btn-sm btn-info" onclick="openTopicCandidatesFromDiary('+x.id+')">整理信息卡</button>'+((x.source_message_ids||[]).length?'<button class="btn btn-sm btn-info" onclick="openSourceViewer(\'diary\','+x.id+')">查看来源聊天</button><button class="btn btn-sm btn-info" onclick="regenerateDiaryEntry('+x.id+')">按原聊天重新整理</button>':'')+
         '<button class="btn btn-sm btn-history" onclick="showContinuityVersions(\'diary\','+x.id+')">历史版本</button></div>'+
         '</div>'
-    ).join('') || '<div class="summary-empty">这一天暂时没有摘要。摘要每 8 轮生成一次，有明确日期的段落会自动出现在这里。</div>';
+    ).join('') || '<div class="summary-empty">有聊天但还没有日记时，可以先核对自然对话段，再整理。<button class="btn btn-sm btn-primary" onclick="previewDiaryDay(\''+ymd+'\')">整理这一天</button></div>';
+}
+
+function _diaryTimeRange(item) {
+    const fmt=value=>value?new Date(value).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+    const start=fmt(item.source_start_at),end=fmt(item.source_end_at);
+    return start&&end?start+'–'+end:'来源时间未记录';
+}
+function _creationSourceLabel(value) {
+    return ({ai_manual:'AI 手工触发',ai_auto:'AI 自动整理',manual:'人工创建',version_restore:'恢复旧版本',summary_import:'历史导入'})[value]||value||'未记录来源';
 }
 function _topicStatusLabel(status) {
     return ({active:'进行中',sleeping:'暂时搁置',completed:'已完成',archived:'已归档'})[status]||status||'';
@@ -4029,25 +4122,65 @@ function _renderTopicPool(items) {
     const el=document.getElementById('topicList');
     if(!el) return;
     const visible=(items||[]).filter(x=>x.status==='active'||x.status==='sleeping');
+    _continuityTopics=items||[];
+    const count=document.getElementById('topicCount'); if(count) count.textContent=visible.length;
     el.innerHTML=visible.map(x =>
         '<div class="summary-topic-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(_topicStatusLabel(x.status))+'</span></div>'+
         '<div style="margin-top:5px;font-size:13px;line-height:1.55;">'+continuityEscape(x.current_state||x.background||'暂时没有状态说明')+'</div>'+
         ((x.pending_questions||[]).length?'<div class="summary-meta">还没说完：'+continuityEscape((x.pending_questions||[]).join('、'))+'</div>':'')+
         ((x.next_steps||[]).length?'<div class="summary-meta">接下来：'+continuityEscape((x.next_steps||[]).join('、'))+'</div>':'')+
-        '<div class="memory-actions" style="margin-top:7px;"><button class="btn btn-sm btn-history" onclick="showContinuityVersions(\'topic\','+x.id+')">看变化历史</button></div></div>'
+        (((x.key_facts||[]).length||x.rora_understanding||(x.ai_inferences||[]).length)?'<details class="topic-evidence"><summary>事实与 Rora 的理解</summary>'+((x.key_facts||[]).length?'<div><b>已确认事实</b><p>'+continuityEscape((x.key_facts||[]).join('、'))+'</p></div>':'')+(x.rora_understanding?'<div><b>Rora 的理解</b><p>'+continuityEscape(x.rora_understanding)+'</p></div>':'')+((x.ai_inferences||[]).length?'<div class="topic-inference"><b>AI 推断（可能不准）</b><p>'+continuityEscape((x.ai_inferences||[]).join('、'))+'</p></div>':'')+'</details>':'')+
+        '<div class="memory-actions" style="margin-top:7px;"><button class="btn btn-sm btn-info" onclick="openContinuityEdit(\'topic\','+x.id+')">编辑</button><button class="btn btn-sm btn-info" onclick="openSourceViewer(\'topic\','+x.id+')">来源</button><button class="btn btn-sm btn-history" onclick="showContinuityVersions(\'topic\','+x.id+')">看变化历史</button></div></div>'
     ).join('') || '<div class="summary-empty">现在没有正在持续的话题。之后 AI 每天只看新增聊天，有持续进展时会更新这里。</div>';
 }
 function _renderTodos(items) {
     const el=document.getElementById('todoList');
     if(!el) return;
     const visible=(items||[]).filter(x=>x.status==='pending'||x.status==='needs_confirmation'||x.status==='changed');
+    _continuityTodos=items||[];
+    const count=document.getElementById('todoCount'); if(count) count.textContent=visible.length;
     el.innerHTML=visible.map(x =>
         '<div class="summary-todo-card"><div><strong>'+continuityEscape(x.title)+'</strong> <span class="badge">'+continuityEscape(_todoStatusLabel(x.status))+'</span></div>'+
         (x.details?'<div style="margin-top:5px;font-size:13px;line-height:1.55;">'+continuityEscape(x.details)+'</div>':'')+
         '<div class="memory-actions" style="margin-top:7px;">'+
-        '<button class="btn btn-sm btn-success" onclick="setTodoStatus(\''+continuityEscape(x.stable_id)+'\',\''+continuityEscape(x.title)+'\',\''+continuityEscape(x.details)+'\',\'completed\')">完成</button>'+
+        '<button class="btn btn-sm btn-success" onclick="setTodoStatus(\''+continuityEscape(x.stable_id)+'\',\''+continuityEscape(x.title)+'\',\''+continuityEscape(x.details)+'\',\'completed\')">完成</button><button class="btn btn-sm btn-info" onclick="openContinuityEdit(\'todo\','+x.id+')">编辑</button><button class="btn btn-sm btn-info" onclick="openSourceViewer(\'todo\','+x.id+')">来源</button>'+
         '<button class="btn btn-sm btn-history" onclick="showContinuityVersions(\'todo\','+x.id+')">看变化历史</button></div></div>'
     ).join('') || '<div class="summary-empty">现在没有需要继续处理的待办。完成或取消的事项不会一直占着这里。</div>';
+}
+function selectContinuitySideTab(tab) {
+    const topics=tab!=='todos';
+    document.getElementById('continuityTopicPanel')?.toggleAttribute('hidden',!topics);
+    document.getElementById('continuityTodoPanel')?.toggleAttribute('hidden',topics);
+    document.getElementById('continuityTopicTab')?.classList.toggle('active',topics);
+    document.getElementById('continuityTodoTab')?.classList.toggle('active',!topics);
+}
+function openContinuityCreateMenu() {
+    const modal=document.getElementById('continuityCreateModal'); if(modal) modal.style.display='flex';
+    document.getElementById('topicTitle')?.focus();
+}
+function closeContinuityCreateMenu(){ const modal=document.getElementById('continuityCreateModal'); if(modal) modal.style.display='none'; }
+function updateCandidateSourceFields(){const diary=document.getElementById('candidateSourceKind')?.value==='diary';const query=document.getElementById('candidateQuery'),diaryId=document.getElementById('candidateDiaryId');if(query)query.disabled=diary;if(diaryId)diaryId.disabled=!diary;}
+function openTopicCandidatesFromDiary(id){openContinuityCreateMenu();const kind=document.getElementById('candidateSourceKind');if(kind)kind.value='diary';const input=document.getElementById('candidateDiaryId');if(input)input.value=String(id);updateCandidateSourceFields();}
+let _topicTodoCandidatePayload=null;
+async function previewTopicTodoCandidates() {
+    const output=document.getElementById('candidatePreview'); if(!output) return;
+    const body={source_kind:document.getElementById('candidateSourceKind')?.value||'history',query:document.getElementById('candidateQuery')?.value||'',diary_id:Number(document.getElementById('candidateDiaryId')?.value||0),start:document.getElementById('candidateStart')?.value||'',end:document.getElementById('candidateEnd')?.value||''};
+    output.innerHTML='<div class="local-loading">正在搜索真实来源并生成预览…</div>';
+    try {
+        const data=await continuityJson('/api/product/topic-todo-candidates/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        _topicTodoCandidatePayload=data;
+        const source='<div class="candidate-source"><b>命中 '+Number((data.matches||[]).length)+' 条来源</b>'+(data.matches||[]).slice(0,12).map(item=>'<div>#'+Number(item.id)+' · '+continuityEscape(item.role)+' · '+continuityEscape(String(item.content||'').slice(0,120))+'</div>').join('')+'</div>';
+        const topics=(data.topics||[]).map((item,index)=>'<label class="candidate-item"><input type="checkbox" data-candidate-topic="'+index+'" checked><span><b>'+continuityEscape(item.title||'未命名信息卡')+'</b><small>'+continuityEscape(item.current_state||item.background||'')+'</small></span></label>').join('');
+        const todos=(data.todos||[]).map((item,index)=>'<label class="candidate-item"><input type="checkbox" data-candidate-todo="'+index+'" checked><span><b>'+continuityEscape(item.title||'未命名待办')+'</b><small>'+continuityEscape(item.details||'')+'</small></span></label>').join('');
+        output.innerHTML=source+'<h4>信息卡候选</h4>'+(topics||'<p class="empty-state">无需建立信息卡</p>')+'<h4>待办候选</h4>'+(todos||'<p class="empty-state">无需建立待办</p>')+((topics||todos)?'<button class="btn btn-primary" onclick="confirmTopicTodoCandidates()">确认所选候选</button>':'');
+    } catch(e) { output.innerHTML='<div class="error-state">'+continuityEscape(e.message)+'</div>'; }
+}
+async function confirmTopicTodoCandidates() {
+    if(!_topicTodoCandidatePayload) return;
+    const topics=(_topicTodoCandidatePayload.topics||[]).filter((_,index)=>document.querySelector('[data-candidate-topic="'+index+'"]')?.checked);
+    const todos=(_topicTodoCandidatePayload.todos||[]).filter((_,index)=>document.querySelector('[data-candidate-todo="'+index+'"]')?.checked);
+    await continuityJson('/api/product/topic-todo-candidates/confirm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({..._topicTodoCandidatePayload,topics,todos,confirm:'确认保存候选'})});
+    closeContinuityCreateMenu(); await loadContinuitySide();
 }
 function _applyContinuitySettingsState(settings) {
     const s=settings||{};
@@ -4169,35 +4302,128 @@ async function saveContinuityQuickSettings() {
 
 async function loadContinuity() {
     try {
-        const [diary,topics,todos,settingsResp] = await Promise.all([
-            continuityJson('/api/continuity/diary?limit=1000'),
-            continuityJson('/api/continuity/topics?limit=200'),
-            continuityJson('/api/continuity/todos?limit=300'),
-            fetch('/api/settings').then(r=>r.json()),
-        ]);
-        _continuityDiaryItems=diary.items||[];
-        if(!_continuitySelectedDate) _continuitySelectedDate=_beijingTodayYmd();
-        if(!_continuityCalendarMonth) {
-            const d=_parseYmd(_continuitySelectedDate);
-            _continuityCalendarMonth=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1));
-        }
-        renderContinuityCalendar();
-        renderContinuitySelectedDay();
-        _renderTopicPool(topics.items||[]);
-        _renderTodos(todos.items||[]);
-        _applyContinuitySettingsState(settingsResp.settings||{});
-        await Promise.all([loadCalendarLayerContent(false),loadContinuityContextDashboard()]);
-
-        const d=document.getElementById('diaryList');
-        if(d) d.innerHTML=_continuityDiaryItems.map(x =>
-            '<div class="memory-card"><div><strong>'+continuityEscape(x.date_start+(x.date_end!==x.date_start?' 至 '+x.date_end:''))+
-            (x.title?' · '+x.title:'')+'</strong> <span class="badge">v'+x.version+'</span></div>'+
-            '<div style="white-space:pre-wrap;margin-top:6px;">'+continuityEscape(x.content)+'</div></div>'
-        ).join('') || '<p class="empty-state">还没有摘要日期索引。</p>';
+        await Promise.all([loadContinuityCore(),loadContinuitySide(),loadContinuitySettings()]);
+        await loadContinuityContextDashboard();
     } catch(e) {
         const el=document.getElementById('continuityPreview');
-        if(el) el.textContent='连续摘要读取失败：'+e.message;
+        if(el) el.textContent='连续资料读取失败：'+e.message;
     }
+}
+async function loadContinuityCore() {
+    const range=_calendarMonthRange();
+    const diary=await continuityJson('/api/continuity/diary?start='+range.start+'&end='+range.end+'&limit=500');
+    _continuityDiaryItems=diary.items||[];
+    _calendarLoadedRanges.diary=range.start+'|'+range.end;
+    await loadCalendarLayerContent(false,_calendarLayer!=='diary');
+    if(!_continuitySelectedDate) _continuitySelectedDate=_beijingTodayYmd();
+    if(!_continuityCalendarMonth) {
+        const d=_parseYmd(_continuitySelectedDate);
+        _continuityCalendarMonth=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),1));
+    }
+    renderContinuityCalendar(); renderContinuitySelectedDay();
+}
+async function loadContinuitySide() {
+    const [topics,todos]=await Promise.all([
+        continuityJson('/api/continuity/topics?limit=200'),
+        continuityJson('/api/continuity/todos?limit=300'),
+    ]);
+    _renderTopicPool(topics.items||[]); _renderTodos(todos.items||[]);
+}
+async function loadContinuitySettings() {
+    const settingsResp=await fetch('/api/settings').then(response=>response.json());
+    _applyContinuitySettingsState(settingsResp.settings||{});
+}
+async function previewDiaryDay(ymd) {
+    const el=document.getElementById('continuityDayEntries');
+    if(el) el.innerHTML='<div class="local-loading">正在核对当天原聊天和自然对话段…</div>';
+    try {
+        const data=await continuityJson('/api/product/diary/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:ymd})});
+        if(!data.message_count) { if(el) el.innerHTML='<div class="summary-empty">这一天没有可核实的聊天来源。</div>'; return; }
+        if(el) el.innerHTML='<div class="organize-preview"><b>'+Number(data.message_count)+' 条来源消息 · '+Number(data.segment_count)+' 个自然连续对话段</b>'+(data.segments||[]).map(segment=>'<label><input type="checkbox" name="diarySegment" value="'+Number(segment.segment)+'" checked> '+continuityEscape(segment.start_time+'–'+segment.end_time)+' · '+Number(segment.message_count)+' 条</label>').join('')+'<div class="memory-actions"><button class="btn btn-primary" onclick="generateDiaryDay(\''+ymd+'\')">按所选对话段整理日记</button><button class="btn btn-neutral" onclick="addOrganizerDate(\''+ymd+'\',\'diary\')">加入整理进度</button></div></div>';
+    } catch(e) { if(el) el.innerHTML='<div class="error-state">'+continuityEscape(e.message)+'</div>'; }
+}
+async function generateDiaryDay(ymd) {
+    const segments=[...document.querySelectorAll('input[name="diarySegment"]:checked')].map(node=>Number(node.value));
+    const data=await continuityJson('/api/product/diary/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:ymd,segments,mode:'next_day'})});
+    _continuityDiaryItems=[..._continuityDiaryItems,...(data.items||[])]; renderContinuityCalendar(); renderContinuitySelectedDay();
+}
+async function generateDailySummary(ymd) {
+    const data=await continuityJson('/api/product/daily-summaries/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({summary_date:ymd})});
+    _dailySummaryItems=_dailySummaryItems.filter(item=>item.summary_date!==ymd); _dailySummaryItems.push(data.item);
+    renderContinuityCalendar(); renderContinuitySelectedDay();
+}
+async function regenerateDailySummary(ymd) {
+    if(!confirm('只使用这一天已核实的聊天与小摘要重新生成，并自动保存当前版本。继续？')) return;
+    const data=await continuityJson('/api/product/daily-summaries/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({summary_date:ymd,replace:true})});
+    _dailySummaryItems=_dailySummaryItems.filter(item=>item.summary_date!==ymd); _dailySummaryItems.push(data.item); renderContinuitySelectedDay();
+}
+
+let _organizerTasks=[];
+let _organizerDraggedId=0;
+async function loadOrganizerTasks() {
+    const el=document.getElementById('organizerTaskList'); if(!el) return;
+    try {
+        const data=await continuityJson('/api/product/organizer-tasks');
+        _organizerTasks=data.items||[];
+        el.innerHTML=_organizerTasks.map(item=>'<article class="organizer-task" draggable="true" data-organizer-id="'+Number(item.id)+'" ondragstart="startOrganizerDrag(event,'+Number(item.id)+')" ondragover="event.preventDefault()" ondrop="dropOrganizerTask(event,'+Number(item.id)+')"><span class="organizer-drag" title="拖动调整顺序" aria-label="拖动调整顺序">⋮⋮</span><div><b>'+continuityEscape(item.target_date||'未指定日期')+' · '+continuityEscape(({diary:'日记',daily_summary:'每日摘要',topic_todo:'话题 / 待办'})[item.task_kind]||item.task_kind)+'</b><div class="form-hint">'+Number(item.source_message_count||0)+' 条 · '+continuityEscape(item.source_start_at||'')+' – '+continuityEscape(item.source_end_at||'')+' · '+continuityEscape(item.generator_model||'未指定模型')+'</div>'+(item.last_error?'<div class="error-state">'+continuityEscape(item.last_error)+'</div>':'')+'</div><div class="memory-actions"><span class="badge">'+continuityEscape(item.status)+'</span>'+(['waiting','failed','paused'].includes(item.status)?'<button class="btn btn-primary btn-sm" onclick="runOrganizerTask('+item.id+')">开始</button>':'')+(item.status==='paused'?'<button class="btn btn-success btn-sm" onclick="updateOrganizerTask('+item.id+',\'continue\')">继续</button>':(['waiting','processing'].includes(item.status)?'<button class="btn btn-neutral btn-sm" onclick="updateOrganizerTask('+item.id+',\'pause\')">暂停</button>':''))+'<button class="btn btn-danger btn-sm" onclick="updateOrganizerTask('+item.id+',\'remove\')">移除</button></div></article>').join('')||'<p class="empty-state">当前没有待整理日期。</p>';
+    } catch(e) { el.innerHTML='<p class="error-state">'+continuityEscape(e.message)+'</p>'; }
+}
+async function addOrganizerDate(forcedDate='',forcedKind='') {
+    const targetDate=forcedDate||document.getElementById('organizerDate')?.value;
+    const taskKind=forcedKind||document.getElementById('organizerKind')?.value||'diary';
+    if(!targetDate){ alert('请先选择日期。'); return; }
+    await continuityJson('/api/product/organizer-tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:targetDate,task_kind:taskKind})});
+    document.getElementById('organizerProgressPanel')?.setAttribute('open',''); await loadOrganizerTasks();
+}
+function startOrganizerDrag(event,id){_organizerDraggedId=Number(id);event.dataTransfer.effectAllowed='move';event.currentTarget.classList.add('dragging');}
+async function dropOrganizerTask(event,targetId){
+    event.preventDefault(); document.querySelectorAll('.organizer-task.dragging').forEach(node=>node.classList.remove('dragging'));
+    const sourceIndex=_organizerTasks.findIndex(item=>Number(item.id)===_organizerDraggedId),targetIndex=_organizerTasks.findIndex(item=>Number(item.id)===Number(targetId));
+    if(sourceIndex<0||targetIndex<0||sourceIndex===targetIndex) return;
+    const reordered=[..._organizerTasks]; const [moved]=reordered.splice(sourceIndex,1); reordered.splice(targetIndex,0,moved); _organizerTasks=reordered;
+    await continuityJson('/api/product/organizer-tasks/reorder',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({task_ids:reordered.map(item=>Number(item.id))})});
+    _organizerDraggedId=0; await loadOrganizerTasks();
+}
+async function updateOrganizerTask(id,action,priority=null) {
+    await continuityJson('/api/product/organizer-tasks/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,priority})}); await loadOrganizerTasks();
+}
+async function runOrganizerTask(id) {
+    await continuityJson('/api/product/organizer-tasks/'+id+'/run',{method:'POST'}); await loadOrganizerTasks(); await loadContinuityCore(); await loadContinuitySide();
+}
+
+async function previewCalendarMigrationFile(file) {
+    if(!file) return;
+    const text=await file.text(); const input=document.getElementById('calendarContentImport'); if(input) input.value=text;
+    await previewCalendarMigration(file.name);
+}
+async function previewCalendarMigration(sourceName='') {
+    const status=document.getElementById('calendarImportStatus');
+    const kind=document.getElementById('calendarMigrationKind')?.value||'letters';
+    const text=document.getElementById('calendarContentImport')?.value||'';
+    try {
+        const data=await continuityJson('/api/product/migrations/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,text,source_name:sourceName})});
+        if(status) status.innerHTML='只读扫描：可识别 '+data.recognized+'，文件内重复 '+data.duplicates_in_source+'，无法解析 '+data.unparseable+'；日期 '+(data.date_start||'—')+' 至 '+(data.date_end||'—')+'。尚未写入。 <button class="btn btn-neutral btn-sm" type="button" onclick="prepareCalendarMigration()">建立快照并准备迁移</button>';
+    } catch(e) { if(status) status.textContent='扫描失败：'+e.message; }
+}
+let _calendarMigrationBatch=null;
+async function prepareCalendarMigration() {
+    const status=document.getElementById('calendarImportStatus');
+    const body={kind:document.getElementById('calendarMigrationKind')?.value||'letters',text:document.getElementById('calendarContentImport')?.value||'',source_name:document.getElementById('calendarContentFile')?.files?.[0]?.name||''};
+    try {
+        const data=await continuityJson('/api/product/migrations/prepare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); _calendarMigrationBatch=data;
+        if(status) status.innerHTML='已保存迁移前快照。数据库已有重复 '+data.duplicates_existing+'，预计新增 '+data.estimated_new+'。 <button class="btn btn-primary btn-sm" type="button" onclick="applyCalendarMigration()">确认并写入</button>';
+    } catch(e) { if(status) status.textContent='准备失败：'+e.message; }
+}
+async function applyCalendarMigration() {
+    if(!_calendarMigrationBatch||!confirm('按当前预览写入 '+_calendarMigrationBatch.estimated_new+' 条？写入后可按批次回滚。')) return;
+    const status=document.getElementById('calendarImportStatus');
+    const data=await continuityJson('/api/product/migrations/'+_calendarMigrationBatch.batch_id+'/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan_hash:_calendarMigrationBatch.plan_hash,confirm:'确认执行迁移'})});
+    if(status) status.innerHTML='迁移完成：新增 '+data.inserted+'，跳过 '+data.skipped+'。 <button class="btn btn-danger btn-sm" type="button" onclick="rollbackCalendarMigration()">回滚本批次</button>';
+}
+async function rollbackCalendarMigration() {
+    if(!_calendarMigrationBatch||!confirm('只软删除本批次新增内容，不影响原有资料。继续？')) return;
+    const data=await continuityJson('/api/product/migrations/'+_calendarMigrationBatch.batch_id+'/rollback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan_hash:_calendarMigrationBatch.plan_hash,confirm:'确认回滚迁移'})});
+    const status=document.getElementById('calendarImportStatus'); if(status) status.textContent='已回滚本批次：'+data.rolled_back+' 条。';
 }
 
 async function importCalendarContent(kind) {
@@ -4223,7 +4449,41 @@ async function createDiaryEntry() {
     if(!date||!content){ alert('日期和正文不能为空。'); return; }
     await continuityJson('/api/continuity/diary',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date_start:date,date_end:date,title,content})});
     document.getElementById('diaryContent').value=''; document.getElementById('diaryTitle').value='';
-    loadContinuity();
+    loadContinuityCore();
+}
+
+function openContinuityEdit(kind,id) {
+    const modal=document.getElementById('continuityEditModal'),fields=document.getElementById('continuityEditFields');
+    if(!modal||!fields) return;
+    const item=kind==='diary'?_continuityDiaryItems.find(x=>Number(x.id)===Number(id)):(kind==='daily_summary'?_dailySummaryItems.find(x=>Number(x.id)===Number(id)):(kind==='topic'?_continuityTopics.find(x=>Number(x.id)===Number(id)):_continuityTodos.find(x=>Number(x.id)===Number(id))));
+    if(!item) return;
+    modal.dataset.kind=kind; modal.dataset.itemId=String(id); modal.dataset.stableId=String(item.stable_id||item.topic_id||''); modal.dataset.deleted='false';
+    document.getElementById('continuityEditTitle').textContent=kind==='diary'?'编辑日记':(kind==='daily_summary'?'编辑每日摘要':(kind==='topic'?'编辑信息卡':'编辑待办'));
+    if(kind==='diary') fields.innerHTML='<label>日期<input id="continuityEditDate" class="input" type="date" value="'+continuityEscape(item.date_start||'')+'"></label><label>标题（可留空）<input id="continuityEditTitleValue" class="input" value="'+continuityEscape(item.title||'')+'"></label><label class="edit-wide">正文<textarea id="continuityEditContent" class="input" rows="12">'+continuityEscape(item.content||'')+'</textarea></label><label class="edit-wide"><input id="continuityEditMemory" type="checkbox" '+(item.include_in_memory!==false?'checked':'')+'> 保留，但允许参与 Rora 记忆</label>';
+    else if(kind==='daily_summary') fields.innerHTML='<label>日期<input class="input" value="'+continuityEscape(item.summary_date||'')+'" disabled></label><label>标题<input id="continuityEditTitleValue" class="input" value="'+continuityEscape(item.title||'')+'"></label><label class="edit-wide">正文<textarea id="continuityEditContent" class="input" rows="14">'+continuityEscape(item.content||'')+'</textarea></label>';
+    else if(kind==='topic') fields.innerHTML='<label>标题<input id="continuityEditTitleValue" class="input" value="'+continuityEscape(item.title||'')+'"></label><label>状态<select id="continuityEditStatus" class="input"><option value="active">进行中</option><option value="sleeping">暂时搁置</option><option value="completed">已完成</option><option value="archived">归档</option></select></label><label class="edit-wide">背景<textarea id="continuityEditBackground" class="input">'+continuityEscape(item.background||'')+'</textarea></label><label class="edit-wide">当前状态<textarea id="continuityEditContent" class="input">'+continuityEscape(item.current_state||'')+'</textarea></label><label class="edit-wide">已确认事实（每行一条）<textarea id="continuityEditFacts" class="input">'+continuityEscape((item.key_facts||[]).join('\n'))+'</textarea></label><label class="edit-wide">Rora 的理解<textarea id="continuityEditUnderstanding" class="input">'+continuityEscape(item.rora_understanding||'')+'</textarea></label><label class="edit-wide">AI 推断（每行一条，可能不准）<textarea id="continuityEditInferences" class="input">'+continuityEscape((item.ai_inferences||[]).join('\n'))+'</textarea></label>';
+    else fields.innerHTML='<label>标题<input id="continuityEditTitleValue" class="input" value="'+continuityEscape(item.title||'')+'"></label><label>状态<select id="continuityEditStatus" class="input"><option value="pending">待完成</option><option value="needs_confirmation">待确认</option><option value="changed">已变更</option><option value="completed">已完成</option><option value="cancelled">已取消</option></select></label><label class="edit-wide">详情<textarea id="continuityEditContent" class="input">'+continuityEscape(item.details||'')+'</textarea></label><label>关联信息卡 ID（可留空）<input id="continuityEditTopic" class="input" value="'+continuityEscape(item.topic_id||'')+'"></label>';
+    const status=document.getElementById('continuityEditStatus'); if(status) status.value=item.status;
+    const del=document.getElementById('continuityDeleteButton'); if(del){del.textContent='移到回收站';del.className='btn btn-danger';}
+    modal.style.display='flex';
+}
+function closeContinuityEdit(){const modal=document.getElementById('continuityEditModal');if(modal)modal.style.display='none';}
+async function saveContinuityEdit() {
+    const modal=document.getElementById('continuityEditModal'); const kind=modal?.dataset.kind,id=Number(modal?.dataset.itemId||0),stable=modal?.dataset.stableId||'';
+    if(kind==='diary') await continuityJson('/api/continuity/diary/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({date_start:document.getElementById('continuityEditDate')?.value,title:document.getElementById('continuityEditTitleValue')?.value,content:document.getElementById('continuityEditContent')?.value,include_in_memory:document.getElementById('continuityEditMemory')?.checked,reason:'manual_edit'})});
+    else if(kind==='daily_summary') await continuityJson('/api/product/daily-summaries/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:document.getElementById('continuityEditTitleValue')?.value,content:document.getElementById('continuityEditContent')?.value})});
+    else if(kind==='topic') await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic_id:stable,title:document.getElementById('continuityEditTitleValue')?.value,background:document.getElementById('continuityEditBackground')?.value,current_state:document.getElementById('continuityEditContent')?.value,key_facts:(document.getElementById('continuityEditFacts')?.value||'').split('\n').map(x=>x.trim()).filter(Boolean),rora_understanding:document.getElementById('continuityEditUnderstanding')?.value,ai_inferences:(document.getElementById('continuityEditInferences')?.value||'').split('\n').map(x=>x.trim()).filter(Boolean),status:document.getElementById('continuityEditStatus')?.value,reason:'manual_edit'})});
+    else await continuityJson('/api/continuity/todos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({stable_id:stable,title:document.getElementById('continuityEditTitleValue')?.value,details:document.getElementById('continuityEditContent')?.value,status:document.getElementById('continuityEditStatus')?.value,topic_id:document.getElementById('continuityEditTopic')?.value||null,reason:'manual_edit'})});
+    closeContinuityEdit(); if(kind==='diary'||kind==='daily_summary') await loadContinuityCore(); else await loadContinuitySide();
+}
+async function softDeleteContinuityEdit() {
+    const modal=document.getElementById('continuityEditModal'); const kind=modal?.dataset.kind,id=Number(modal?.dataset.itemId||0),stable=modal?.dataset.stableId||'',undo=modal?.dataset.deleted==='true';
+    if(kind==='diary') await continuityJson('/api/continuity/diary/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:undo?'active':'deleted',reason:undo?'undo_delete':'soft_delete'})});
+    else if(kind==='daily_summary') await continuityJson('/api/product/daily-summaries/'+id+'/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({deleted:!undo})});
+    else if(kind==='topic') {const item=_continuityTopics.find(x=>Number(x.id)===id)||{};await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic_id:stable,title:item.title||document.getElementById('continuityEditTitleValue')?.value,status:undo?'active':'deleted',reason:undo?'undo_delete':'soft_delete'})});}
+    else {const item=_continuityTodos.find(x=>Number(x.id)===id)||{};const payload={stable_id:stable,title:item.title||document.getElementById('continuityEditTitleValue')?.value,status:item.status||'pending',deleted:!undo,reason:undo?'undo_delete':'soft_delete'};if(item.details!==undefined)payload.details=item.details;await continuityJson('/api/continuity/todos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});}
+    modal.dataset.deleted=undo?'false':'true'; const button=document.getElementById('continuityDeleteButton'); if(button){button.textContent=undo?'移到回收站':'撤销删除';button.className=undo?'btn btn-danger':'btn btn-success';}
+    if(kind==='diary'||kind==='daily_summary') await loadContinuityCore(); else await loadContinuitySide();
 }
 
 async function regenerateDiaryEntry(id) {
@@ -4233,7 +4493,7 @@ async function regenerateDiaryEntry(id) {
     try {
         const data=await continuityJson('/api/continuity/diary/'+id+'/regenerate',{method:'POST'});
         if(el) el.textContent='重生成完成。来源消息：'+(data.source_message_ids||[]).join('、');
-        loadContinuity();
+        loadContinuityCore();
     } catch(e){ if(el) el.textContent='重生成失败：'+e.message; }
 }
 
@@ -4244,12 +4504,12 @@ async function createTopicCard() {
     if(!title){ alert('主题标题不能为空。'); return; }
     await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,current_state:state,next_steps:next,status:'active'})});
     document.getElementById('topicTitle').value=''; document.getElementById('topicState').value=''; document.getElementById('topicNext').value='';
-    loadContinuity();
+    loadContinuitySide();
 }
 
 async function setTopicStatus(topicId,title,status) {
     await continuityJson('/api/continuity/topics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic_id:topicId,title,status})});
-    loadContinuity();
+    loadContinuitySide();
 }
 
 async function createTodoItem() {
@@ -4259,30 +4519,61 @@ async function createTodoItem() {
     if(!title){ alert('待办标题不能为空。'); return; }
     await continuityJson('/api/continuity/todos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,details,status})});
     document.getElementById('todoTitle').value=''; document.getElementById('todoDetails').value='';
-    loadContinuity();
+    loadContinuitySide();
 }
 
 async function setTodoStatus(stableId,title,details,status) {
     await continuityJson('/api/continuity/todos',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({stable_id:stableId,title,details,status})});
-    loadContinuity();
+    loadContinuitySide();
 }
 
 async function showContinuityVersions(kind,id) {
     try {
         const data=await continuityJson('/api/continuity/'+kind+'/'+id+'/versions');
-        const el=document.getElementById('continuityPreview');
-        el.textContent=(data.items||[]).map(v=>'v'+v.version+' · '+(v.created_at||'')+' · '+(v.reason||'')+'\n'+JSON.stringify(v.snapshot,null,2)).join('\n\n') || '还没有历史版本。';
-        if ((data.items||[]).length) {
-            const version=prompt('要恢复历史版本的话，输入版本号；只查看请取消。');
-            if(version!==null && version.trim()!=='') {
-                if(!confirm('恢复 v'+version+'？当前内容会先自动保存成一个新历史版本。')) return;
-                await continuityJson('/api/continuity/'+kind+'/'+id+'/restore/'+Number(version),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:'确认恢复版本'})});
-                el.textContent='已恢复 v'+version+'；恢复前的当前内容也已保存到版本历史。';
-                loadContinuity();
-            }
-        }
-    } catch(e){ document.getElementById('continuityPreview').textContent='读取版本失败：'+e.message; }
+        openVersionDrawer(kind,id,data.items||[]);
+    } catch(e){ alert('读取版本失败：'+e.message); }
 }
+
+function openVersionDrawer(kind,id,items) {
+    const modal=document.getElementById('versionDrawerModal');
+    const list=document.getElementById('versionDrawerList');
+    if(!modal||!list) return;
+    modal.dataset.kind=kind; modal.dataset.itemId=String(id);
+    list.innerHTML=(items||[]).map((version,index)=>{
+        const snap=version.snapshot||{};
+        const body=snap.content||snap.current_state||snap.details||'';
+        const label=index===0?'上一版':(index===items.length-1?'最初版':'v'+version.version);
+        return '<details class="version-row"><summary><span>'+continuityEscape(label)+' · '+continuityEscape(version.reason||'保存')+'</span><time>'+continuityEscape(version.created_at||'')+'</time></summary><div class="version-body">'+continuityEscape(body||'这一版没有正文')+'</div><button class="btn btn-danger btn-sm" type="button" onclick="restoreContinuityVersion(\''+kind+'\','+id+','+Number(version.version)+')">恢复此版</button></details>';
+    }).join('')||'<p class="empty-state">还没有历史版本。</p>';
+    modal.style.display='flex';
+}
+function closeVersionDrawer(){ const el=document.getElementById('versionDrawerModal'); if(el) el.style.display='none'; }
+async function restoreContinuityVersion(kind,id,version) {
+    if(!confirm('恢复 v'+version+'？恢复前的当前内容会先保存。')) return;
+    const url=kind==='daily_summary'?'/api/product/daily-summaries/'+id+'/restore/'+version:'/api/continuity/'+kind+'/'+id+'/restore/'+version;
+    await continuityJson(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm:'确认恢复版本'})});
+    closeVersionDrawer(); await loadContinuityCore();
+}
+
+async function showDailySummaryVersions(id) {
+    const data=await continuityJson('/api/product/daily-summaries/'+id+'/versions');
+    openVersionDrawer('daily_summary',id,data.items||[]);
+}
+
+async function openSourceViewer(kind,id) {
+    const modal=document.getElementById('sourceViewerModal');
+    const meta=document.getElementById('sourceViewerMeta');
+    const list=document.getElementById('sourceViewerMessages');
+    if(!modal||!meta||!list) return;
+    modal.style.display='flex'; meta.textContent='正在读取已绑定来源…'; list.innerHTML='<div class="local-loading">正在读取</div>';
+    try {
+        const data=await continuityJson('/api/product/sources/'+kind+'/'+id);
+        meta.textContent=(data.source_session_id||'未知 session')+' · '+Number(data.message_count||0)+' 条来源消息';
+        list.innerHTML=(data.messages||[]).map((message,index)=>'<article class="source-message '+continuityEscape(message.role||'')+'"'+(index===0?' data-first-source="true"':'')+'><header><b>'+continuityEscape(message.role==='user'?'Sasa':'Rora')+'</b><time>'+continuityEscape(message.created_at||'')+'</time></header><div>'+continuityEscape(message.content||'')+'</div><small>#'+Number(message.id||0)+'</small></article>').join('')||'<p class="empty-state">这条历史资料的来源无法确认，已标记为 source_unknown，不会伪造消息 ID。</p>';
+        list.querySelector('[data-first-source="true"]')?.scrollIntoView({block:'start'});
+    } catch(e) { meta.textContent='读取失败'; list.innerHTML='<p class="error-state">'+continuityEscape(e.message)+'</p>'; }
+}
+function closeSourceViewer(){ const el=document.getElementById('sourceViewerModal'); if(el) el.style.display='none'; }
 
 async function runContinuityOrganizerNow() {
     const el=document.getElementById('continuityPreview');
@@ -4330,10 +4621,12 @@ let _modelList = [];
 let _activeSettingsGroup = 'home';
 
 const _SETTINGS_GROUP_LABELS = {
-    daily: '日常行为',
+    chat_models: '聊天与模型',
     memory: '记忆与上下文',
+    summary_diary: '摘要与日记',
+    calendar_longterm: '日历与长期资料',
+    io: '生活感知 IO',
     client: '客户端兼容',
-    models: '模型与接口',
     advanced: '高级 / 调试',
     protection: '系统保护',
 };
