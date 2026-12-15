@@ -58,6 +58,36 @@ async def audit_event(event: dict) -> dict:
         }
 
     source_max = max(int(row.get("importance") or 1) for row in sources)
+
+    # A legacy Layer-2 wrapper around a single source does not need model
+    # consolidation. Compare it directly with the original source.
+    if len(sources) == 1:
+        source = sources[0]
+        similarity = _similarity(event.get("content"), source.get("content"))
+        if similarity >= 0.72:
+            action = (
+                "REWEIGHT_ONLY"
+                if int(event.get("importance") or 1) < source_max
+                else "KEEP"
+            )
+            reason = "single_source_event_semantically_matches_source"
+        else:
+            action = "REVIEW"
+            reason = "single_source_event_changed_semantics"
+        return {
+            "event_id": event["id"],
+            "title": event.get("title"),
+            "event_date": str(event.get("event_date") or ""),
+            "old_importance": event.get("importance"),
+            "source_max_importance": source_max,
+            "source_count": 1,
+            "old_new_similarity": round(similarity, 4),
+            "action": action,
+            "reason": reason,
+            "preview_draft_count": 0,
+            "single_source": source,
+        }
+
     try:
         preview = await memory_consolidator.preview_memories(sources)
     except Exception as exc:
