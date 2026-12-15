@@ -17,6 +17,7 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         raw = [{"role":"system","content":"SYSTEM_MARKER"},
                {"role":"user","content":"DROPPED_MARKER"},
                {"role":"assistant","content":"OLD_ASSISTANT"},
+               {"role":"assistant","content":"WORLDBOOK_MARKER"},
                {"role":"user","content":[{"type":"text","text":"CURRENT_MARKER"},
                  {"type":"image_url","image_url":{"url":"data:image/png;base64,TEST"}}]}]
         original = __import__("copy").deepcopy(raw)
@@ -37,7 +38,14 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                 "FORCE_STREAM":False,"REASONING_EFFORT":"",
                 "get_system_prompt":AsyncMock(return_value="GATEWAY_PROMPT"),
                 "get_session_cache_state":AsyncMock(return_value=state),
-                "get_conversation_messages":AsyncMock(return_value=[]),
+                "get_conversation_messages":AsyncMock(return_value=[
+                    {"role":"user","content":"DROPPED_MARKER","metadata":None,"created_at":None},
+                    {"role":"assistant","content":"OLD_ASSISTANT","metadata":None,"created_at":None},
+                ]),
+                "get_recent_conversation_messages":AsyncMock(return_value=[
+                    {"role":"user","content":"DROPPED_MARKER","metadata":None,"created_at":None},
+                    {"role":"assistant","content":"OLD_ASSISTANT","metadata":None,"created_at":None},
+                ]),
                 "build_time_injection":lambda:"TIME",
                 "_httpx_client_for_url":lambda *a:FakeClient(),
                 "_record_operational_success_safe":AsyncMock(),
@@ -55,14 +63,57 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         import json
         self.assertEqual(json.loads(snap.parts["raw"]),original)
         decisions=json.loads(snap.parts["filter"])["decisions"]
-        self.assertEqual([d["retained"] for d in decisions],[True,False,False,True])
+        self.assertEqual([d["retained"] for d in decisions],[True,False,False,True,True])
         self.assertEqual(json.loads(snap.parts["final"]),upstream[0])
         self.assertEqual(upstream[0],upstream[1])
         self.assertIn("SYSTEM_MARKER",str(upstream[0]))
-        self.assertNotIn("DROPPED_MARKER",str(upstream[0]))
+        self.assertEqual(str(upstream[0]).count("DROPPED_MARKER"),1)
+        self.assertEqual(str(upstream[0]).count("OLD_ASSISTANT"),1)
+        self.assertIn("WORLDBOOK_MARKER",str(upstream[0]))
         self.assertIn("data:image/png;base64,TEST",str(upstream[0]))
         self.assertIn("cache_control",str(json.loads(snap.parts["constructed"])))
         self.assertNotIn("cache_control",str(upstream[0]))
+
+    async def test_client_history_dedup_preserves_assistant_and_user_injections(self):
+        db = [
+            {"role":"user","content":"old user"},
+            {"role":"assistant","content":"old assistant"},
+        ]
+        current = {"role":"user","content":"current"}
+        raw = [
+            {"role":"user","content":"old user"},
+            {"role":"assistant","content":"old assistant"},
+            {"role":"assistant","content":"assistant worldbook"},
+            {"role":"user","content":"user worldbook"},
+            current,
+        ]
+        retained, matched = main._dedupe_client_history_messages(raw, db, (current,))
+        self.assertEqual(matched, {0, 1})
+        self.assertEqual(
+            [(m["role"], m["content"]) for m in retained],
+            [
+                ("assistant","assistant worldbook"),
+                ("user","user worldbook"),
+                ("user","current"),
+            ],
+        )
+
+    async def test_repeated_current_user_is_never_deduped(self):
+        current = {"role":"user","content":"same text"}
+        raw = [
+            {"role":"user","content":"same text"},
+            {"role":"assistant","content":"old answer"},
+            current,
+        ]
+        db = [
+            {"role":"user","content":"same text"},
+            {"role":"assistant","content":"old answer"},
+            {"role":"user","content":"same text"},
+        ]
+        retained, matched = main._dedupe_client_history_messages(raw, db, (current,))
+        self.assertIn(current, retained)
+        self.assertIn(0, matched)
+        self.assertIn(1, matched)
 
     async def test_dashboard_auth_and_no_store(self):
         snap=self.buffer.begin([{"role":"user","content":"PRIVATE_TEST"}])
@@ -108,7 +159,9 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         state={"summary_parts":["SUMMARY_MARKER"],"a_start_round":12,
                "summary_checkpoint_user_id":10}
         raw=[{"role":"system","content":"SYSTEM_STREAM_MARKER"},
-             {"role":"user","content":"CLIENT_HISTORY_MARKER"},
+             {"role":"user","content":"DB_USER"},
+             {"role":"assistant","content":"DB_ASSISTANT"},
+             {"role":"assistant","content":"STREAM_WORLDBOOK_MARKER"},
              {"role":"user","content":"CURRENT_STREAM_MARKER"}]
         rows=[{"id":11,"role":"user","content":"DB_USER","created_at":None},
               {"id":12,"role":"assistant","content":"DB_ASSISTANT","created_at":None}]
@@ -127,6 +180,7 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
                 "get_system_prompt":AsyncMock(return_value="GATEWAY_PROMPT"),
                 "get_session_cache_state":AsyncMock(return_value=state),
                 "get_partition_conversation_messages":AsyncMock(return_value=rows),
+                "get_recent_conversation_messages":AsyncMock(return_value=rows),
                 "build_time_injection":lambda:"TIME",
                 "stream_and_capture":fake_stream,
             }.items(): stack.enter_context(patch.object(main,name,value))
@@ -147,6 +201,8 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0],sent[1])
         self.assertIn("SUMMARY_MARKER",str(sent[0]))
         self.assertIn("DB_USER",str(sent[0]))
-        self.assertNotIn("CLIENT_HISTORY_MARKER",str(sent[0]))
+        self.assertEqual(str(sent[0]).count("DB_USER"),1)
+        self.assertEqual(str(sent[0]).count("DB_ASSISTANT"),1)
+        self.assertIn("STREAM_WORLDBOOK_MARKER",str(sent[0]))
         self.assertEqual(state["summary_parts"],["SUMMARY_MARKER"])
         self.assertEqual(state["summary_checkpoint_user_id"],10)
