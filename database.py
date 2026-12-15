@@ -4077,81 +4077,98 @@ async def merge_memories(memory_ids: list, new_title: str, new_content: str,
 
 
 async def check_duplicate_memory(new_content: str, threshold: float = 0.7) -> dict:
-    """检查新记忆是否与现有记忆重复
-    
-    三层去重策略：
-    1. 精确匹配：内容完全相同
-    2. 包含关系：新内容包含旧内容，或旧内容包含新内容
-    3. 关键词重叠度：Jaccard 相似度 > threshold
-    
-    Returns:
-        {
-            "is_duplicate": bool,
-            "reason": str,  # "exact" / "containment" / "similarity"
-            "matched_id": int or None,
-            "similarity": float or None
-        }
+    """检查新记忆是否与现有活跃记忆重复。
+
+    匹配优先级：
+    1. exact：完全相同
+    2. containment：新内容只是已有内容的子集
+    3. similarity：关键词高度重叠
+    4. containment_update：已有内容是新内容的子集（可能包含真实新增信息）
+
+    containment_update 故意最后返回，避免先遇到一条较短旧记忆后，
+    错过后面真正的 exact / containment 重复。
     """
     pool = await get_pool()
     async with pool.acquire() as conn:
-        # 获取所有活跃记忆
         rows = await conn.fetch("""
-            SELECT id, content FROM memories 
+            SELECT id, content FROM memories
             WHERE is_active = TRUE
+            ORDER BY id
         """)
-        
+
         new_content_lower = new_content.strip().lower()
         new_keywords = set(extract_search_keywords(new_content))
-        
+
+        # Pass 1: exact across the whole active set.
         for row in rows:
-            old_content = row['content']
-            old_content_lower = old_content.strip().lower()
-            
-            # 第一层：精确匹配
+            old_content_lower = (row["content"] or "").strip().lower()
             if new_content_lower == old_content_lower:
                 return {
                     "is_duplicate": True,
                     "reason": "exact",
-                    "matched_id": row['id'],
-                    "similarity": 1.0
+                    "matched_id": row["id"],
+                    "similarity": 1.0,
                 }
-            
-            # 第二层：包含关系
-            if new_content_lower in old_content_lower:
+
+        # Pass 2: the candidate adds no information because it is already fully
+        # contained by an active memory.
+        for row in rows:
+            old_content = row["content"] or ""
+            old_content_lower = old_content.strip().lower()
+            if new_content_lower and new_content_lower in old_content_lower:
                 return {
                     "is_duplicate": True,
                     "reason": "containment",
-                    "matched_id": row['id'],
-                    "similarity": len(new_content) / len(old_content)
+                    "matched_id": row["id"],
+                    "similarity": len(new_content) / max(1, len(old_content)),
                 }
-            if old_content_lower in new_content_lower:
-                return {
-                    "is_duplicate": True,
-                    "reason": "containment_update",
-                    "matched_id": row['id'],
-                    "similarity": len(old_content) / len(new_content)
-                }
-            
-            # 第三层：关键词重叠度（Jaccard 相似度）
-            old_keywords = set(extract_search_keywords(old_content))
-            if new_keywords and old_keywords:
+
+        # Pass 3: high keyword overlap. Callers that need a hard write guard
+        # should pass a conservative threshold (the automatic extractor uses 0.9).
+        best_similarity = 0.0
+        best_similarity_id = None
+        if new_keywords:
+            for row in rows:
+                old_keywords = set(extract_search_keywords(row["content"] or ""))
+                if not old_keywords:
+                    continue
                 intersection = new_keywords & old_keywords
                 union = new_keywords | old_keywords
-                similarity = len(intersection) / len(union) if union else 0
-                
-                if similarity > threshold:
-                    return {
+                similarity = len(intersection) / len(union) if union else 0.0
+                if similarity > best_similarity:
+                    best_similarity = similarity
+                    best_similarity_id = row["id"]
+            if best_similarity_id is not None and best_similarity > threshold:
+                return {
+                    "is_duplicate": True,
+                    "reason": "similarity",
+                    "matched_id": best_similarity_id,
+                    "similarity": best_similarity,
+                }
+
+        # Pass 4: candidate may be a richer update. Report it, but let the
+        # automatic writer decide whether to preserve the new information.
+        best_update = None
+        for row in rows:
+            old_content = row["content"] or ""
+            old_content_lower = old_content.strip().lower()
+            if old_content_lower and old_content_lower in new_content_lower:
+                similarity = len(old_content) / max(1, len(new_content))
+                if best_update is None or similarity > best_update["similarity"]:
+                    best_update = {
                         "is_duplicate": True,
-                        "reason": "similarity",
-                        "matched_id": row['id'],
-                        "similarity": similarity
+                        "reason": "containment_update",
+                        "matched_id": row["id"],
+                        "similarity": similarity,
                     }
-        
+        if best_update:
+            return best_update
+
         return {
             "is_duplicate": False,
             "reason": None,
             "matched_id": None,
-            "similarity": None
+            "similarity": None,
         }
 
 
