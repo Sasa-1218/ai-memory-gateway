@@ -82,20 +82,22 @@
 为解决 legacy boundary 恢复后 B 区全量历史进入实时聊天、导致约 456k token 上游 400 的问题，已从 production 稳定基线 `8d6fee6...` 单独创建并提交 hotfix：
 
 - 分支：`hotfix/summary-backfill-2026-12-15`
-- commit：`4642832d18288c22dbd7f4e5e3d6179be42df7be`
+- initial commit：`4642832d18288c22dbd7f4e5e3d6179be42df7be`
+- current hotfix HEAD：`83090408eab0626ac43dee8e2046c410cc1058be`
 - production 当前仍是原 `8d6` 容器，但已将该 hotfix 的 4 个文件受控覆盖到运行容器并重启；未重建 image，因此后续正式 redeploy 必须从该 hotfix commit 构建，不能仅按 image tag 判断运行代码。
 - pre-hotfix 文件备份：`/home/ubuntu/backups/rora-summary-backfill-hotfix-20261215-010113`
+- manual-UI v2 前备份：`/home/ubuntu/backups/rora-summary-backfill-v2-20261215-020248`
 
 hotfix 行为：
 
-- 新增单一入口“补齐缺失摘要”。
+- 新增单一入口“补齐缺失摘要”；v2 改为手动填写第一条未摘要 message ID、先预览前后原文和范围、再显式开始。
 - 已核实边界固定为：最后已摘要 user `#7213`，第一条未摘要 user `#7215`。
-- 当前真实数据只读预览：60 个完整 8 轮块，补齐后保留 7 轮近期原文；目标 checkpoint `#8654`。
+- 当前范围为动态值，会随新聊天增加；2026-12-15 02:xx UTC live preview：起点 `#7215`、上一 user `#7213`、62 个完整 8 轮块、6 轮尾巴、目标 checkpoint `#8769`。
 - backfill 在后台独立逐块生成；生成期间 current summary/cursor/checkpoint 不变，实时聊天继续走 unresolved legacy 的短上下文安全路径。
 - 全部块成功后才在一个事务内保存快照并一次性更新 summary / cursor / checkpoint。
 - 任一生成块失败、summary state 变化或历史源内容变化时不切换 current summary。
 - 旧的复杂 summary-repair UI 在 production 页面隐藏，底层代码暂保留以便历史回滚，不作为当前恢复入口。
-- 新接口已实测挂载：`/api/summary-backfill/preview`、`/api/summary-backfill/start`、`/api/summary-backfill/job/{job_id}`。
+- 新接口已实测挂载：`/api/summary-backfill/preview`、`/api/summary-backfill/start`、`/api/summary-backfill/status`、`/api/summary-backfill/job/{job_id}`。Dashboard JS cache key 已更新到 `v=3.34-summary-backfill-manual`。
 - production 当前 summary 仍保持原 hash `0f960bd0683ec6e00ecbf890a72e2d4e9e4670fcfdcb62ef8b18b6e22412d54a`、`a_start_round=2420`、checkpoint NULL；backfill 尚未由用户点击启动。
 
 ## 2. 2026-12-11/12 部署事实
