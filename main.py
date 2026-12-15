@@ -1796,8 +1796,16 @@ async def build_partitioned_messages(
     # Keep Rora chatting while an explicit repair runs, but do not let normal
     # X=8 rotation write to the same active summary during repair generation.
     from summary_repair_job import is_active as _summary_repair_active
+    from summary_backfill import is_active as _summary_backfill_active
     if unresolved_legacy_boundary:
         max_rotations = 0
+    if _summary_backfill_active(session_id):
+        max_rotations = 0
+        print(
+            "[summary-backfill] normal_partition_rotation_paused "
+            f"session={_short_hash_text(session_id)}",
+            flush=True,
+        )
     if _summary_repair_active(session_id):
         max_rotations = 0
         print(
@@ -5787,6 +5795,40 @@ async def api_delete_historical_summary(summary_id: int):
     if not deleted:
         raise HTTPException(status_code=404, detail="historical_summary_not_found")
     return {"status": "ok", "id": summary_id}
+
+
+# ============================================================
+# 缺失摘要后台补齐
+# ============================================================
+
+@app.get("/api/summary-backfill/preview")
+async def api_summary_backfill_preview():
+    from summary_backfill import preview
+    sid = get_active_session_id()
+    if not sid:
+        raise HTTPException(status_code=400, detail="active_session_id_required")
+    return await preview(sid)
+
+
+@app.post("/api/summary-backfill/start")
+async def api_summary_backfill_start():
+    from summary_backfill import start
+    sid = get_active_session_id()
+    if not sid:
+        raise HTTPException(status_code=400, detail="active_session_id_required")
+    return await start(sid, generate_summary)
+
+
+@app.get("/api/summary-backfill/job/{job_id}")
+async def api_summary_backfill_job(job_id: str):
+    from summary_backfill import status
+    sid = get_active_session_id()
+    if not sid:
+        raise HTTPException(status_code=400, detail="active_session_id_required")
+    result = status(sid, job_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="job_not_found_or_server_restarted")
+    return result
 
 
 # ============================================================
