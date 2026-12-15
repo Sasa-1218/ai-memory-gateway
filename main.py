@@ -795,6 +795,65 @@ def _short_hash_value(value) -> str:
     return _short_hash_text(text)
 
 
+def _client_history_signature(message):
+    """Stable comparison key for client chat messages versus persisted DB history."""
+    if not isinstance(message, dict):
+        return None
+    role = message.get("role")
+    if role not in ("user", "assistant"):
+        return None
+    payload = {
+        "role": role,
+        "content": _diag_normalize(message.get("content")),
+    }
+    for key in ("tool_calls", "name"):
+        if key in message:
+            payload[key] = _diag_normalize(message.get(key))
+    try:
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    except Exception:
+        return str(payload)
+
+
+def _dedupe_client_history_messages(messages, db_messages, protected_messages=()):
+    """Drop only client user/assistant messages that can be matched to DB history.
+
+    Extra client injections (for example Worldbook entries serialized as user or
+    assistant) have no matching persisted row, so they survive. Matching walks
+    backward to preserve conversation order and prefers the newest DB occurrence.
+    """
+    protected_ids = {id(m) for m in protected_messages if isinstance(m, dict)}
+    db_candidates = []
+    for db_message in db_messages or []:
+        signature = _client_history_signature(db_message)
+        if signature is not None:
+            db_candidates.append(signature)
+
+    matched_indices = set()
+    db_cursor = len(db_candidates) - 1
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if not isinstance(message, dict) or id(message) in protected_ids:
+            continue
+        signature = _client_history_signature(message)
+        if signature is None:
+            continue
+        found = -1
+        for db_index in range(db_cursor, -1, -1):
+            if db_candidates[db_index] == signature:
+                found = db_index
+                break
+        if found >= 0:
+            matched_indices.add(index)
+            db_cursor = found - 1
+
+    retained = [
+        message for index, message in enumerate(messages)
+        if index not in matched_indices
+    ]
+    return retained, matched_indices
+
+
 def _count_cache_breakpoints(value) -> int:
     if isinstance(value, dict):
         count = 1 if "cache_control" in value else 0
@@ -4846,26 +4905,44 @@ async def chat_completions(request: Request):
             [m for m in messages if m.get("role") == "system"]
             if CLIENT_SYSTEM_PASSTHROUGH else []
         )
-        # 非system消息后续按DB状态去重。
-        client_new_msgs = [m for m in messages if m.get("role") != "system"]
-        # 只把请求尾部连续的 assistant(tool_calls)->tool... 识别为“当前工具链”。
-        # 客户端每轮可能携带整段旧历史，不能因为旧assistant仍在请求中就把旧tool误当新结果。
+        # 先识别当前user / 当前工具链。它们不能被历史去重误删。
         trailing_client_assistant, trailing_client_tools = trailing_client_tool_chain(messages)
-        # 普通assistant仍由DB恢复，避免重复。
-        client_new_msgs = [m for m in client_new_msgs if m.get("role") != "assistant"]
-        # 只有请求本身以user结尾时，这一条才是“当前新user”。
-        # 工具续跑请求通常以tool结尾；其中携带的旧user已经在DB里，不能再挪到tool后面。
         current_client_user = trailing_client_user(messages)
-        user_msgs = [m for m in client_new_msgs if m.get("role") == "user"]
-        if user_msgs:
-            client_new_msgs = [m for m in client_new_msgs if m.get("role") != "user"]
-            if current_client_user is not None:
-                client_new_msgs.append(current_client_user)
-                removed_users = max(0, len(user_msgs) - 1)
-                if removed_users:
-                    print(f"🔧 去重: 过滤{removed_users}条冗余user，保留请求尾部当前user")
-            else:
-                print(f"🔧 工具续跑: 丢弃客户端携带的{len(user_msgs)}条历史user")
+
+        # 客户端可能同时携带旧聊天历史和额外上下文注入（如Worldbook）。
+        # 旧逻辑按role一刀切删除user/assistant，会误删role=assistant/user的世界书。
+        # 现在只删除能够与DB真实历史按顺序匹配的user/assistant；未匹配内容原样保留。
+        dedup_reference_msgs = db_msgs
+        client_chat_count = sum(
+            1 for m in messages
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        )
+        db_chat_count = sum(
+            1 for m in db_msgs
+            if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        )
+        if client_chat_count > db_chat_count + 1:
+            try:
+                dedup_limit = min(500, max(32, client_chat_count * 4))
+                recent_rows = await get_recent_conversation_messages(session_id, limit=dedup_limit)
+                dedup_reference_msgs = [db_row_to_message(row) for row in (recent_rows or [])]
+            except Exception as e:
+                print(f"⚠️ 客户端历史去重扩展读取失败，回退分区历史: {type(e).__name__}")
+
+        retained_client_msgs, matched_history_indices = _dedupe_client_history_messages(
+            messages,
+            dedup_reference_msgs,
+            protected_messages=(current_client_user, trailing_client_assistant),
+        )
+        client_new_msgs = [
+            m for m in retained_client_msgs
+            if isinstance(m, dict) and m.get("role") != "system"
+        ]
+        if matched_history_indices:
+            print(
+                f"🔧 去重: 过滤{len(matched_history_indices)}条已由DB恢复的客户端user/assistant历史，"
+                f"保留{len(client_new_msgs)}条客户端新增/注入消息"
+            )
         # 工具结果轮次处理：只处理请求尾部的当前工具链，并用tool_call_id验证。
         # 这同时覆盖“DB已保存assistant(tool_calls)”与“客户端结果先于后台持久化到达”的竞态。
         all_client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
@@ -4891,15 +4968,20 @@ async def chat_completions(request: Request):
                 )
 
             # 删除客户端携带的全部tool历史，只把已验证的尾部结果加回来。
-            client_new_msgs = [m for m in client_new_msgs if m.get("role") not in ("tool",)]
-            trailing_user = current_client_user
-            client_new_msgs = []
+            # 额外注入（Worldbook等）必须保留；当前工具assistant仅在DB竞态时补回。
+            preserved_context = [
+                m for m in client_new_msgs
+                if m.get("role") != "tool"
+                and m is not current_client_user
+                and m is not trailing_client_assistant
+            ]
+            client_new_msgs = preserved_context
             if assistant_for_race:
                 client_new_msgs.append(assistant_for_race)
                 print("⚠️ tool持久化竞态: 使用客户端真实assistant(tool_calls)补齐当前调用链")
             client_new_msgs.extend(accepted_tools)
-            if trailing_user:
-                client_new_msgs.append(trailing_user)
+            if current_client_user:
+                client_new_msgs.append(current_client_user)
 
         if _context_snapshot is not None:
             _context_snapshot.filter(messages, client_system_msgs + client_new_msgs, "partition",
