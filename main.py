@@ -4482,26 +4482,50 @@ async def process_memories_background(session_id: str, user_msg: str, assistant_
         existing = await get_recent_memories(limit=80)
         existing_contents = [r["content"] for r in existing]
         
-        # 4. 构建用于提取的消息列表
-        #    截取最近 MEMORY_EXTRACT_INTERVAL 轮对话（每轮=user+assistant共2条）
-        #    而非发送完整上下文，省token
-        if context_messages:
-            # 截取最近N轮（interval×2条），加上最新的assistant回复
-            tail_count = MEMORY_EXTRACT_INTERVAL * 2
-            raw_recent_msgs = list(context_messages)[-tail_count:] if len(context_messages) > tail_count else list(context_messages)
-            recent_msgs = [
-                {**msg, "content": _extract_text_content(msg.get("content"))}
-                for msg in raw_recent_msgs
-            ]
-            messages_for_extraction = recent_msgs + [
-                {"role": "assistant", "content": assistant_msg}
-            ]
-            print(f"📝 截取最近 {MEMORY_EXTRACT_INTERVAL} 轮对话提取记忆（{len(messages_for_extraction)} 条消息）")
-        else:
+        # 4. 只从已经落库的真实聊天构建提取上下文。
+        #    客户端原始请求里可能包含 Worldbook / 临时注入 / 客户端历史，
+        #    这些内容是给主模型看的上下文，不是“本轮新发生的对话”，绝不能再次写回记忆库。
+        #    先落库再读取还能避免 interval=1 时重复把“上一条 assistant”再抽一遍。
+        if skip_conversation_log:
+            print("⏭️  辅助请求未写入对话，跳过记忆提取")
+            return
+
+        extraction_limit = max(2, MEMORY_EXTRACT_INTERVAL * 2)
+        try:
+            recent_rows = await get_recent_conversation_messages(
+                session_id,
+                limit=max(12, extraction_limit * 3),
+            )
+            real_dialogue = []
+            for row in recent_rows or []:
+                role = row.get("role")
+                if role not in ("user", "assistant"):
+                    continue
+                content = _extract_text_content(row.get("content"))
+                if not content.strip():
+                    continue
+                real_dialogue.append({"role": role, "content": content})
+            messages_for_extraction = real_dialogue[-extraction_limit:]
+        except Exception as history_error:
+            print(
+                "⚠️  读取真实聊天作为记忆提取上下文失败，回退当前轮: "
+                f"{type(history_error).__name__}"
+            )
             messages_for_extraction = [
                 {"role": "user", "content": user_msg},
                 {"role": "assistant", "content": assistant_msg},
             ]
+
+        if not messages_for_extraction:
+            messages_for_extraction = [
+                {"role": "user", "content": user_msg},
+                {"role": "assistant", "content": assistant_msg},
+            ]
+
+        print(
+            f"📝 从已落库真实聊天提取最近 {MEMORY_EXTRACT_INTERVAL} 轮记忆"
+            f"（{len(messages_for_extraction)} 条 user/assistant 消息）"
+        )
         
         new_memories = await extract_memories(messages_for_extraction, existing_memories=existing_contents)
         
@@ -4522,16 +4546,33 @@ async def process_memories_background(session_id: str, user_msg: str, assistant_
                 continue
             filtered_memories.append(mem)
         
+        saved_count = 0
+        duplicate_count = 0
         for mem in filtered_memories:
+            duplicate = await check_duplicate_memory(mem["content"])
+            if duplicate.get("is_duplicate"):
+                duplicate_count += 1
+                print(
+                    "♻️ 跳过重复记忆: "
+                    f"reason={duplicate.get('reason')} matched_id={duplicate.get('matched_id')} "
+                    f"similarity={duplicate.get('similarity')} "
+                    f"hash={_short_hash_text(mem['content'])}"
+                )
+                continue
             await save_memory(
                 content=mem["content"],
                 importance=mem["importance"],
                 source_session=session_id,
             )
+            saved_count += 1
         
         if filtered_memories:
             total = await get_all_memories_count()
-            print(f"💾 已保存 {len(filtered_memories)} 条新记忆（过滤了 {len(new_memories) - len(filtered_memories)} 条），总计 {total} 条")
+            print(
+                f"💾 已保存 {saved_count} 条新记忆"
+                f"（meta过滤{len(new_memories) - len(filtered_memories)}条，"
+                f"重复过滤{duplicate_count}条），总计 {total} 条"
+            )
         await _record_operational_success_safe("memory_extraction")
             
     except Exception as e:
