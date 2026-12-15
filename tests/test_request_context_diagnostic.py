@@ -71,7 +71,14 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(upstream[0]).count("OLD_ASSISTANT"),1)
         self.assertIn("WORLDBOOK_MARKER",str(upstream[0]))
         self.assertIn("data:image/png;base64,TEST",str(upstream[0]))
-        self.assertIn("cache_control",str(json.loads(snap.parts["constructed"])))
+        constructed = json.loads(snap.parts["constructed"])
+        self.assertIn("cache_control",str(constructed))
+        worldbook_index = next(i for i,m in enumerate(constructed) if "WORLDBOOK_MARKER" in str(m))
+        current_index = next(i for i,m in enumerate(constructed) if "CURRENT_MARKER" in str(m))
+        breakpoint_indices = [i for i,m in enumerate(constructed) if "cache_control" in str(m)]
+        self.assertTrue(breakpoint_indices)
+        self.assertLess(max(breakpoint_indices), worldbook_index)
+        self.assertLess(worldbook_index, current_index)
         self.assertNotIn("cache_control",str(upstream[0]))
 
     async def test_client_history_dedup_preserves_assistant_and_user_injections(self):
@@ -114,6 +121,56 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(current, retained)
         self.assertIn(0, matched)
         self.assertIn(1, matched)
+
+    async def test_client_context_splice_keeps_worldbook_outside_cached_history(self):
+        cached = [
+            {"role":"system","content":[{"type":"text","text":"SYSTEM","cache_control":{"type":"ephemeral"}}]},
+            {"role":"user","content":"old user"},
+            {"role":"assistant","content":[{"type":"text","text":"old assistant","cache_control":{"type":"ephemeral"}}]},
+            {"role":"user","content":"current + dynamic memory"},
+        ]
+        current = {"role":"user","content":"current"}
+        context = [
+            {"role":"assistant","content":"constant worldbook"},
+            {"role":"user","content":"keyword worldbook"},
+        ]
+        result = main._insert_client_context_before_live_tail(
+            cached, context, current_client_user=current
+        )
+        self.assertEqual(
+            [(m["role"], str(m["content"])) for m in result[-3:]],
+            [
+                ("assistant","constant worldbook"),
+                ("user","keyword worldbook"),
+                ("user","current + dynamic memory"),
+            ],
+        )
+        breakpoint_indices = [i for i,m in enumerate(result) if "cache_control" in str(m)]
+        worldbook_index = next(i for i,m in enumerate(result) if "constant worldbook" in str(m))
+        self.assertLess(max(breakpoint_indices), worldbook_index)
+
+    async def test_client_context_splice_precedes_active_tool_tail(self):
+        cached = [
+            {"role":"system","content":"SYSTEM"},
+            {"role":"user","content":"question"},
+            {"role":"assistant","content":"older answer"},
+            {"role":"assistant","content":None,"tool_calls":[{"id":"call_live","type":"function","function":{"name":"x","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"call_live","content":"result"},
+        ]
+        trailing_assistant = {
+            "role":"assistant","content":None,
+            "tool_calls":[{"id":"call_live","type":"function","function":{"name":"x","arguments":"{}"}}],
+        }
+        trailing_tools = [{"role":"tool","tool_call_id":"call_live","content":"result"}]
+        result = main._insert_client_context_before_live_tail(
+            cached,
+            [{"role":"assistant","content":"tool worldbook"}],
+            trailing_client_assistant=trailing_assistant,
+            trailing_client_tools=trailing_tools,
+        )
+        wb_index = next(i for i,m in enumerate(result) if "tool worldbook" in str(m))
+        tool_ast_index = next(i for i,m in enumerate(result) if "call_live" in str(m))
+        self.assertLess(wb_index, tool_ast_index)
 
     async def test_dashboard_auth_and_no_store(self):
         snap=self.buffer.begin([{"role":"user","content":"PRIVATE_TEST"}])
@@ -204,5 +261,12 @@ class RequestContextDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(sent[0]).count("DB_USER"),1)
         self.assertEqual(str(sent[0]).count("DB_ASSISTANT"),1)
         self.assertIn("STREAM_WORLDBOOK_MARKER",str(sent[0]))
+        constructed = json.loads(snap.parts["constructed"])
+        wb_index = next(i for i,m in enumerate(constructed) if "STREAM_WORLDBOOK_MARKER" in str(m))
+        current_index = next(i for i,m in enumerate(constructed) if "CURRENT_STREAM_MARKER" in str(m))
+        breakpoint_indices = [i for i,m in enumerate(constructed) if "cache_control" in str(m)]
+        self.assertTrue(breakpoint_indices)
+        self.assertLess(max(breakpoint_indices), wb_index)
+        self.assertLess(wb_index, current_index)
         self.assertEqual(state["summary_parts"],["SUMMARY_MARKER"])
         self.assertEqual(state["summary_checkpoint_user_id"],10)
