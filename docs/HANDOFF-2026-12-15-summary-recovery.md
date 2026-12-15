@@ -1,4 +1,4 @@
-# Rora Gateway Handoff — 2026-12-15
+# Rora Gateway Handoff — 2026-12-15 — 摘要恢复专项
 
 ## 1. 本次目的
 

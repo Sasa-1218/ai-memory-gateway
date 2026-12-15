@@ -2,7 +2,7 @@
 
 最后更新：2026-12-15（Asia/Shanghai）
 
-> 本页是长期项目当前真实状态首页。事实优先级：实际生产/仓库/数据库状态 > 本页 > 最新 handoff > 当前产品规格 > 历史 handoff / audit / 旧聊天。旧文档中与本页或当前产品规格冲突的设计，不得继续当成当前要求。
+> 本页是长期项目当前真实状态首页。事实优先级：实际生产/仓库/数据库状态 > 本页 > 与当前专项对应的最新 handoff > 当前产品规格 > 历史 handoff / audit / 旧聊天。旧文档中与本页或当前产品规格冲突的设计，不得继续当成当前要求。
 
 ## 1. 当前版本与生产状态
 
@@ -112,7 +112,7 @@ hotfix 行为：
 - 历史服务器日志未保存每轮完整 request body，因此无法恢复 08:31 那个 1657 字 system 的完整正文。
 - 世界书专项后续必须与摘要 backfill 分开处理；在该专项查清前不启动 backfill、不再修改 summary/cursor/checkpoint。
 
-详见最新 `docs/HANDOFF-2026-12-15.md`。
+详见摘要恢复专项 handoff：`docs/HANDOFF-2026-12-15-summary-recovery.md`。
 
 ## 2. 2026-12-11/12 部署事实
 
@@ -321,7 +321,7 @@ hotfix 行为：
    `最终产品要求 -> cac217 实现 -> 问题 -> 修改 -> 测试`
 5. 按 `docs/rora-product-spec-2026-12-12.md` 与 `docs/dashboard-ui-interaction-spec-2026-12-12.md` 一次性实现和验收。
 6. 不边上线边补 UI；开发/测试完成后再受控部署。
-7. 每完成自然阶段更新本页和最新 handoff。
+7. 每完成自然阶段更新本页和当前专项对应的 handoff。
 
 ## 13. 当前文档优先级
 
@@ -329,7 +329,7 @@ hotfix 行为：
 
 1. 实际生产/仓库/数据库
 2. `CURRENT_STATE.md`
-3. 最新 `docs/HANDOFF-2026-12-12.md`
+3. 与当前专项对应的最新 handoff；摘要恢复专项为 `docs/HANDOFF-2026-12-15-summary-recovery.md`
 4. `docs/rora-product-spec-2026-12-12.md`
 5. `AGENTS.md`
 6. 历史日期 handoff/audit/roadmap
