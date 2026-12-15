@@ -139,3 +139,23 @@ Post-rollback DB state:
 
 Do NOT resume historical consolidation with the current legacy Rora consolidation path.
 Before any future consolidation, port/reconcile Pawwake's current safe organizer behavior, including complete source coverage validation, truncation detection, split/retry, preview-before-confirm, and re-organization of existing events. Also add an explicit importance-preservation rule for this project because upstream Pawwake still accepts model-proposed event importance.
+
+
+## 2026-12-15 safe organizer migration
+- Pawwake current preview-first organization behavior has been behaviorally ported into Rora.
+- New module: `memory_consolidator.py`.
+- Legacy direct-write `consolidate_memories_for_date_range()` was removed from `main.py`; no route calls it anymore.
+- `POST /api/memories/consolidate` now generates editable drafts only and does not mutate memory state.
+- Draft validation requires every source ID to be covered exactly once. Missing, repeated, or out-of-batch IDs fail the batch.
+- Oversized, truncated, or coverage-invalid batches are recursively split and retried.
+- `POST /api/memories/merge` is the explicit confirm path. It rechecks that all sources still exist and are active before merging.
+- Existing Layer-2 events are eligible organization sources so later fragments can extend/reorganize an older event.
+- Rora-specific importance floor: final merged importance is `max(model suggestion, highest source importance)`.
+- Merge creation and source archival are in one DB transaction.
+- Core-source drafts require separate explicit confirmation; bulk-confirm skips them.
+- Dashboard now supports selected-memory or date-range preview, inline draft editing, skip, individual confirm, and bulk confirm.
+- Long-term extraction remains Rora-specific: only persisted real conversation user/assistant rows can generate new memory. Worldbook, summary, recalled memory, client history duplicates, and transient client context cannot be extraction evidence.
+- One-time cleanup of the existing 2768-row inventory is a separate offline governance task. It must not be confused with the normal future write path.
+- Recent active-count decreases were traced to real HTTP `DELETE /api/memories/<id>?soft=true` calls from the Dashboard/API side, not automatic consolidation. Do not auto-restore those records without user intent.
+- Latest regression suite after safe-organizer migration: 39 tests, OK.
+- Production current container was hot-patched with the new organizer/UI. Docker image metadata is still the older `62655e...` image, so a future Coolify new-container rebuild still requires switching source to this branch/commit.
