@@ -64,7 +64,9 @@ class ConsolidationArchivingTests(unittest.TestCase):
         self.assertIn("covered_ids.update(merged_ids)", block)
         self.assertIn("await deactivate_memories(sorted(covered_ids))", block)
         self.assertNotIn("await deactivate_memories(all_fragment_ids)", block)
-        self.assertIn('"fragments_preserved": len(fragments) - len(covered_ids)', block)
+        self.assertIn('"fragments_preserved": len(preserved_ids)', block)
+        self.assertIn('"preserved_ids": preserved_ids', block)
+        self.assertIn('"archived_ids": sorted(covered_ids)', block)
 
 
 if __name__ == "__main__":
