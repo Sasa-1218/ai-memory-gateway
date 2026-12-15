@@ -159,3 +159,33 @@ Before any future consolidation, port/reconcile Pawwake's current safe organizer
 - Recent active-count decreases were traced to real HTTP `DELETE /api/memories/<id>?soft=true` calls from the Dashboard/API side, not automatic consolidation. Do not auto-restore those records without user intent.
 - Latest regression suite after safe-organizer migration: 39 tests, OK.
 - Production current container was hot-patched with the new organizer/UI. Docker image metadata is still the older `62655e...` image, so a future Coolify new-container rebuild still requires switching source to this branch/commit.
+
+
+## 2026-12-15 legacy-memory audit status
+- One-time legacy cleanup is separate from the normal future memory pipeline.
+- Read-only audit script: `scripts/legacy_memory_event_audit.py`.
+- The script never mutates DB; it re-evaluates active legacy Layer-2 events against their original `merged_from` rows.
+- Current active Layer-2 audit:
+  - 131 active Layer-2 events
+  - 129 have event importance lower than at least one source importance
+  - 0 are missing physical source rows
+  - 89 have low keyword-coverage signals and require semantic review/rebuild consideration
+  - 5 currently have active source rows as well
+- Live safe-preview canary for event 2368 + active source 1719 confirmed:
+  - old Layer-2 can re-enter organization
+  - preview does not mutate source state
+  - final importance floor restores 8 instead of old event importance 4
+- Preview of active-source groups 2365/2366/2367/2368 produced coherent replacement drafts with importance floors 8/9/9/9.
+- Group 556 + source 455 was split into two drafts, showing that the new organizer can refuse an over-broad legacy grouping.
+- High-risk legacy samples re-previewed from original sources only:
+  - 208 “其他零碎记录” -> 7 separate drafts; legacy event was over-broad
+  - 224 “心理特质与安全感” -> 4 separate factual drafts
+  - 589 “情绪波动与生活琐事” -> 6 coherent groups
+  - 588 “情感需求与真实互动” -> 9 separate preferences/agreements
+  - 225 “无人星球世界观” -> 1 coherent draft; mostly a REWEIGHT_ONLY case (old 4, source max 9)
+- Audit smoke sample (first 10 legacy events) after single-source handling:
+  - REWEIGHT_ONLY: 8
+  - REBUILD: 1
+  - REVIEW: 1
+- Do not bulk-run or mutate all 131 legacy events without reviewing cost/quality. The audit invokes the configured memory model for multi-source events.
+- Dashboard soft-deletes observed during the session are explicit HTTP `DELETE /api/memories/<id>?soft=true` calls, not automatic organizer activity. Do not auto-restore them.
