@@ -4549,16 +4549,26 @@ async def process_memories_background(session_id: str, user_msg: str, assistant_
         saved_count = 0
         duplicate_count = 0
         for mem in filtered_memories:
-            duplicate = await check_duplicate_memory(mem["content"])
-            if duplicate.get("is_duplicate"):
+            duplicate = await check_duplicate_memory(mem["content"], threshold=0.9)
+            duplicate_reason = duplicate.get("reason")
+            if duplicate.get("is_duplicate") and duplicate_reason in {
+                "exact", "containment", "similarity"
+            }:
                 duplicate_count += 1
                 print(
                     "♻️ 跳过重复记忆: "
-                    f"reason={duplicate.get('reason')} matched_id={duplicate.get('matched_id')} "
+                    f"reason={duplicate_reason} matched_id={duplicate.get('matched_id')} "
                     f"similarity={duplicate.get('similarity')} "
                     f"hash={_short_hash_text(mem['content'])}"
                 )
                 continue
+            if duplicate_reason == "containment_update":
+                print(
+                    "🆕 记忆包含已有事实但带有新增内容，保留候选: "
+                    f"matched_id={duplicate.get('matched_id')} "
+                    f"similarity={duplicate.get('similarity')} "
+                    f"hash={_short_hash_text(mem['content'])}"
+                )
             await save_memory(
                 content=mem["content"],
                 importance=mem["importance"],
