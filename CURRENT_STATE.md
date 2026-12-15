@@ -4,6 +4,13 @@
 
 > 本页是长期项目当前真实状态首页。事实优先级：实际生产/仓库/数据库状态 > 本页 > 与当前专项对应的最新 handoff > 当前产品规格 > 历史 handoff / audit / 旧聊天。旧文档中与本页或当前产品规格冲突的设计，不得继续当成当前要求。
 
+## 2026-12-15 最新生产事实（优先于下方旧运行状态）
+
+- 客户端上下文诊断 hotfix 已线上覆盖并重启成功，基础镜像仍为 8d6fee6，实际代码含 summary-backfill 83090408 与独立诊断分支 `hotfix/client-context-diagnostic-2026-12-15` 的 `2dc7700fb0a2cb98c5eca5ae2692a33a568c7906`。新版产品功能分支未部署。
+- 现有设置 → 客户端 System → 完整请求诊断 / 对比，已提供 raw/filter/constructed/final 四阶段及左右对照；沿用现有已开启捕获开关，仅内存最多 10 条/3 天/64 MiB。尚待真实 Kelivo 请求与登录 UI 验收，未修改去重。
+- 部署前已发现本轮之外的摘要补齐提交：summary hash e5e006ba4e9b63d9b2f370133e5ee4c59f25f560ae78c26f8151561c44c2ae67，42302 字，cursor 2903，checkpoint 8769。重启前后相同；下方“checkpoint=NULL、backfill 尚未启动”的描述仅为历史状态。
+- 下次正式部署须保留诊断 hotfix。详见 [客户端上下文诊断 handoff](docs/HANDOFF-2026-12-15-client-context-diagnostic.md)。
+
 ## 1. 当前版本与生产状态
 
 - 当前开发分支：`feature/rora-product-rework-2026-12-12`
