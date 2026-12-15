@@ -1254,7 +1254,7 @@
                     </div>
                     <div class="settings-field settings-toggle-row">
                         <div>
-                            <label>捕获最近一次客户端 System</label>
+                            <label>捕获客户端 System 与完整请求快照</label>
                             <small class="form-hint">只用于诊断查看；可在关闭注入时单独开启。只保存在当前网关进程内，重启即清空。</small>
                         </div>
                         <label class="toggle"><input type="checkbox" id="set-CLIENT_SYSTEM_CAPTURE"><span class="toggle-slider"></span></label>
@@ -1262,6 +1262,36 @@
                     <div class="settings-field">
                         <button class="btn btn-secondary" type="button" onclick="loadClientSystemDiagnostic()">查看最近一次客户端 System</button>
                         <pre id="client-system-diagnostic" style="white-space:pre-wrap;max-height:280px;overflow:auto;margin-top:10px;"></pre>
+                    </div>
+                    <div class="settings-field">
+                        <h4>完整请求诊断 / 对比</h4>
+                        <small class="form-hint">复用上方捕获开关；只记录正常聊天请求的 messages，不记录认证头；只保存在服务器进程内，重启清空。世界书来源以客户端实际提供的信息为准。</small>
+                        <div class="toolbar" style="flex-wrap:wrap;gap:8px;margin:10px 0;">
+                            <button class="btn btn-secondary" type="button" onclick="loadContextDiagnostics()">刷新请求列表</button>
+                            <button class="btn btn-secondary" type="button" onclick="contextDiagnosticPreset('current')">最新入站 / 出站</button>
+                            <button class="btn btn-secondary" type="button" onclick="contextDiagnosticPreset('filter')">查看过滤结果</button>
+                            <button class="btn btn-secondary" type="button" onclick="contextDiagnosticPreset('previous')">与上一轮入站对比</button>
+                            <button class="btn btn-secondary" type="button" onclick="clearContextDiagnostics()">清除快照</button>
+                        </div>
+                        <p id="ctx-diag-status" class="form-hint">点击刷新请求列表查看。</p>
+                        <p id="ctx-diag-compare-status" class="form-hint"></p>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;">
+                            <div style="min-width:0;">
+                                <label>左侧请求</label>
+                                <select id="ctx-diag-left" class="select-input" style="width:100%;max-width:100%;" onchange="renderContextDiagnosticCompare()"></select>
+                                <select id="ctx-diag-left-stage" class="select-input" style="width:100%;max-width:100%;margin-top:6px;" onchange="renderContextDiagnosticCompare()"><option value="raw">原始 messages</option><option value="filter">过滤结果</option><option value="constructed">网关构建后</option><option value="final">最终上游 messages</option></select>
+                                <small id="ctx-diag-left-label" class="form-hint"></small>
+                                <button class="btn btn-secondary" type="button" onclick="copyContextDiagnostic('left')" style="margin:6px 0;">复制本侧全文</button>
+                                <pre id="ctx-diag-left-text" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto;margin-top:8px;user-select:text;"></pre>
+                            </div><div style="min-width:0;">
+                                <label>右侧请求</label>
+                                <select id="ctx-diag-right" class="select-input" style="width:100%;max-width:100%;" onchange="renderContextDiagnosticCompare()"></select>
+                                <select id="ctx-diag-right-stage" class="select-input" style="width:100%;max-width:100%;margin-top:6px;" onchange="renderContextDiagnosticCompare()"><option value="raw">原始 messages</option><option value="filter">过滤结果</option><option value="constructed">网关构建后</option><option value="final" selected>最终上游 messages</option></select>
+                                <small id="ctx-diag-right-label" class="form-hint"></small>
+                                <button class="btn btn-secondary" type="button" onclick="copyContextDiagnostic('right')" style="margin:6px 0;">复制本侧全文</button>
+                                <pre id="ctx-diag-right-text" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto;margin-top:8px;user-select:text;"></pre>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -1306,7 +1336,7 @@
         </main>
     </div>
 
-    <script src="/static/js/dashboard.js?v=3.34-summary-backfill-manual"></script>
+    <script src="/static/js/dashboard.js?v=3.35-context-diagnostic"></script>
     <script src="/static/js/legacy-boundary.js?v=2"></script>
     <script src="/static/js/memory-bulk-restore.js?v=1"></script>
 </body>
