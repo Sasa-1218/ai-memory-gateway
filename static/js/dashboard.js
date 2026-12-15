@@ -4531,3 +4531,148 @@ async function refreshSummaryBackfillStatus() {
 document.addEventListener('DOMContentLoaded', () => {
     refreshSummaryBackfillStatus().catch(() => {});
 });
+
+/* Private, bounded context snapshots. No browser persistence or HTML injection. */
+let contextDiagnosticRecords = [];
+let contextDiagnosticLoadVersion = 0;
+const contextDiagnosticStages = {
+    raw: '客户端原始 messages',
+    filter: '过滤结果（原始序号 / 保留与删除原因）',
+    constructed: '网关构建后 messages',
+    final: '最终准备发送的 messages'
+};
+const contextDiagnosticReasons = {
+    retained_for_system_merge: '保留，交给 System 合并',
+    retained_current_user: '保留，当前 user',
+    retained_current_tool_chain: '保留，当前工具链 assistant',
+    retained_validated_tool: '保留，通过验证的工具结果',
+    retained_other_role: '保留，其他 role',
+    legacy_retained: '保留，非分区模式',
+    system_passthrough_disabled: '过滤，System 透传关闭',
+    client_user_filtered_by_position: '过滤，客户端 user 不符合当前位置规则',
+    client_assistant_filtered_db_history_path: '过滤，客户端 assistant 由 DB 历史路径替代（未逐条比较）',
+    historical_or_unvalidated_tool_filtered: '过滤，历史或未通过验证的 tool',
+    filtered_during_client_selection: '过滤，客户端消息筛选'
+};
+async function contextDiagnosticFetch(url, method = 'GET') {
+    const resp = await fetch(url, {method, cache:'no-store', credentials:'same-origin'});
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    return resp.json();
+}
+async function loadContextDiagnostics() {
+    const status = document.getElementById('ctx-diag-status');
+    const left = document.getElementById('ctx-diag-left');
+    const right = document.getElementById('ctx-diag-right');
+    if (!status || !left || !right) return;
+    const version = ++contextDiagnosticLoadVersion;
+    status.textContent = '读取中…';
+    try {
+        const data = await contextDiagnosticFetch('/api/client-request-diagnostics');
+        if (version !== contextDiagnosticLoadVersion) return;
+        contextDiagnosticRecords = data.records || [];
+        const oldLeft = left.value, oldRight = right.value;
+        for (const select of [left, right]) {
+            select.replaceChildren();
+            for (const item of contextDiagnosticRecords) {
+                const option = document.createElement('option');
+                option.value = item.id;
+                option.textContent = new Date(item.captured_at).toLocaleString() + ' · ' + item.model + ' · ' + item.mode;
+                select.appendChild(option);
+            }
+        }
+        if (contextDiagnosticRecords.some(x => x.id === oldLeft)) left.value = oldLeft;
+        if (contextDiagnosticRecords.some(x => x.id === oldRight)) right.value = oldRight;
+        status.textContent = '捕获' + (data.capture_enabled ? '已开启' : '已关闭') + ' · ' + contextDiagnosticRecords.length + ' 条 · 仅内存，最多10条/3天/64 MiB，重启清空。';
+        if (!contextDiagnosticRecords.length) {
+            status.textContent += ' 暂无快照；开启并保存上方捕获设置后正常聊天一轮。';
+        }
+        await renderContextDiagnosticCompare();
+    } catch (e) {
+        if (version === contextDiagnosticLoadVersion) status.textContent = '读取失败：' + e.message;
+    }
+}
+async function renderContextDiagnosticCompare() {
+    const version = ++contextDiagnosticLoadVersion;
+    const status = document.getElementById('ctx-diag-compare-status');
+    if (!status) return;
+    const specs = ['left','right'].map(side => ({
+        id: document.getElementById('ctx-diag-' + side).value,
+        stage: document.getElementById('ctx-diag-' + side + '-stage').value,
+        output: document.getElementById('ctx-diag-' + side + '-text'),
+        label: document.getElementById('ctx-diag-' + side + '-label')
+    }));
+    status.textContent = '读取对照…';
+    for (const spec of specs) {
+        spec.output.textContent = '';
+        spec.label.textContent = contextDiagnosticStages[spec.stage];
+    }
+    try {
+        const pending = new Map();
+        const values = await Promise.all(specs.map(spec => {
+            if (!spec.id) return null;
+            const key = spec.id + '/' + spec.stage;
+            if (!pending.has(key)) pending.set(key, contextDiagnosticFetch('/api/client-request-diagnostics/' + spec.id + '/' + spec.stage));
+            return pending.get(key);
+        }));
+        if (version !== contextDiagnosticLoadVersion) return;
+        for (let i = 0; i < specs.length; i++) {
+            const spec = specs[i], data = values[i];
+            if (!data) { spec.output.textContent = '暂无记录'; continue; }
+            spec.label.textContent = contextDiagnosticStages[spec.stage] + ' · ' + data.meta.id.slice(0,8) + ' · ' + data.meta.model;
+            if (data.omitted) { spec.output.textContent = '该阶段未保存完整内容：' + data.omitted; continue; }
+            if (spec.stage === 'filter') {
+                const result = data.value;
+                spec.output.textContent = JSON.stringify({
+                    ...result,
+                    decisions: result.decisions.map(x => ({...x, explanation: contextDiagnosticReasons[x.reason] || x.reason}))
+                }, null, 2);
+            } else {
+                spec.output.textContent = JSON.stringify(data.value, null, 2);
+            }
+            spec.label.textContent += Array.isArray(data.value) ? ' · ' + data.value.length + ' 条' : '';
+        }
+        status.textContent = values[0] && values[1] && !values[0].omitted && !values[1].omitted
+            ? (JSON.stringify(values[0].value) === JSON.stringify(values[1].value) ? '两侧 JSON 完全一致' : '两侧 JSON 有差异；结合过滤结果核对原始序号。')
+            : '没有可比较的完整快照。';
+    } catch (e) {
+        if (version === contextDiagnosticLoadVersion) status.textContent = '读取失败：' + e.message;
+    }
+}
+function contextDiagnosticPreset(mode) {
+    if (!contextDiagnosticRecords.length) return;
+    const current = contextDiagnosticRecords[0].id;
+    const previous = contextDiagnosticRecords[1]?.id;
+    if (mode === 'previous' && !previous) {
+        document.getElementById('ctx-diag-compare-status').textContent = '只有一条完整快照，正常聊天再发一轮即可对比。';
+        return;
+    }
+    const left = document.getElementById('ctx-diag-left');
+    const right = document.getElementById('ctx-diag-right');
+    const ls = document.getElementById('ctx-diag-left-stage');
+    const rs = document.getElementById('ctx-diag-right-stage');
+    left.value = mode === 'previous' && previous ? previous : current;
+    right.value = current;
+    ls.value = 'raw';
+    rs.value = mode === 'previous' ? 'raw' : (mode === 'filter' ? 'filter' : 'final');
+    renderContextDiagnosticCompare();
+}
+async function copyContextDiagnostic(side) {
+    const node = document.getElementById('ctx-diag-' + side + '-text');
+    const status = document.getElementById('ctx-diag-compare-status');
+    if (!node || !node.textContent) return;
+    try {
+        await navigator.clipboard.writeText(node.textContent);
+        status.textContent = '已复制当前侧内容。';
+    } catch (e) {
+        status.textContent = '无法自动复制，请长按或选择正文手动复制。';
+    }
+}
+async function clearContextDiagnostics() {
+    if (!confirm('清除全部完整请求快照？不会删除聊天记录。')) return;
+    try {
+        await contextDiagnosticFetch('/api/client-request-diagnostics', 'DELETE');
+        await loadContextDiagnostics();
+    } catch (e) {
+        document.getElementById('ctx-diag-status').textContent = '清除失败：' + e.message;
+    }
+}
