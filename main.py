@@ -6827,6 +6827,7 @@ CONSOLIDATION_PROMPT = """
    - Sasa明确说过/确认过的事实、偏好、边界、感受可以保留
    - 双方真正形成并被Sasa明确确认的共同约定可以保留
    - AI自己的临时反思、回复策略、自我评价、道歉套路、"我意识到/我提醒自己/我以后要"等不要固化成事件事实
+   - 如果同一条碎片里同时有Sasa明确表达的事实和AI自我反思，只保留Sasa明确表达/确认的部分，删掉AI自我解释句
    - 只有AI推测、而Sasa没有确认的解释或归因不要写成确定结论
    转换示例：
     原文——用户："我今天去打拳击了，膝盖有点疼。" AI："好好休息，冰敷一下膝盖哦。"
@@ -7054,6 +7055,9 @@ async def consolidate_memories_for_date_range(start_date, end_date):
 
             # Originals excluded by the model stay active/searchable.
             await deactivate_memories(sorted(covered_ids))
+            preserved_ids = sorted(
+                f["id"] for f in fragments if f["id"] not in covered_ids
+            )
             return {
                 "status": "ok",
                 "start_date": str(start_date),
@@ -7061,7 +7065,9 @@ async def consolidate_memories_for_date_range(start_date, end_date):
                 "fragments_processed": len(fragments),
                 "events_created": created_count,
                 "fragments_archived": len(covered_ids),
-                "fragments_preserved": len(fragments) - len(covered_ids),
+                "archived_ids": sorted(covered_ids),
+                "fragments_preserved": len(preserved_ids),
+                "preserved_ids": preserved_ids,
             }
             
     except Exception as e:
