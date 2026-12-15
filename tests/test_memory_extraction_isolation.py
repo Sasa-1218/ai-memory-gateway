@@ -114,6 +114,7 @@ class MemoryExtractionIsolationTests(unittest.IsolatedAsyncioTestCase):
             "matched_id": 100,
             "similarity": 0.55,
         }
+        duplicate_check = AsyncMock(return_value=richer_update)
 
         with ExitStack() as stack:
             patches = {
@@ -129,7 +130,7 @@ class MemoryExtractionIsolationTests(unittest.IsolatedAsyncioTestCase):
                     {"role": "assistant", "content": "记住了", "metadata": None, "created_at": None},
                 ]),
                 "extract_memories": extracted,
-                "check_duplicate_memory": AsyncMock(return_value=richer_update),
+                "check_duplicate_memory": duplicate_check,
                 "save_memory": save_memory,
                 "get_all_memories_count": AsyncMock(return_value=2769),
             }
@@ -144,7 +145,7 @@ class MemoryExtractionIsolationTests(unittest.IsolatedAsyncioTestCase):
             )
 
         save_memory.assert_awaited_once()
-        main.check_duplicate_memory.assert_awaited_once_with(
+        duplicate_check.assert_awaited_once_with(
             "Sasa喜欢紫色，也新确认喜欢蓝紫色。",
             threshold=0.9,
         )
