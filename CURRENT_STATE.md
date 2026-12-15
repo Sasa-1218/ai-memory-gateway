@@ -114,3 +114,28 @@ Do not modify the current production summary checkpoint as part of memory cleanu
   - inactive: 2056
 - A quality scan of the new Layer-2 events found no true assistant-self-reflection residue; the only string hit for “我必须” was part of Sasa's event wording, not an AI strategy statement.
 - Do not force-convert ID 2610 through unsafe/manual workarounds; it remains intact and active.
+
+
+## CORRECTION 2026-12-15 20:49+08 — consolidation cleanup rolled back
+The earlier assumption that an active Layer-1 ID appearing in an active Layer-2 `merged_from` proves its semantic content was safely preserved is NOT valid for this project's historical data.
+
+Historical known issues, confirmed by project owner and now treated as migration requirements:
+1. old consolidation runs could archive many fragments while generated events failed to preserve most source content;
+2. high-importance fragments could become low-importance events;
+3. later same-topic fragments could not be safely re-merged with already-created events;
+4. Pawwake newer consolidation work had not yet been ported into this Rora branch.
+
+Because of that, all data mutations from today's experimental historical cleanup were rolled back:
+- deleted experimental Layer-2 events IDs 2769..2827 (59 rows);
+- reactivated every source fragment archived by those events;
+- reactivated the earlier 21 fragments that had been deactivated merely because their IDs appeared in `merged_from`;
+- reactivated fragment 2744.
+
+Post-rollback DB state:
+- total: 2768
+- active: 875
+- active Layer 1: 744
+- active Layer 2: 131
+
+Do NOT resume historical consolidation with the current legacy Rora consolidation path.
+Before any future consolidation, port/reconcile Pawwake's current safe organizer behavior, including complete source coverage validation, truncation detection, split/retry, preview-before-confirm, and re-organization of existing events. Also add an explicit importance-preservation rule for this project because upstream Pawwake still accepts model-proposed event importance.
