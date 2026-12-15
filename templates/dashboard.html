@@ -511,34 +511,50 @@
                 </div>
             </div>
 
-            <!-- 整理弹窗 -->
+            <!-- 安全整理弹窗：预览草稿，不确认就不改数据库 -->
             <div id="consolidateModal" class="modal" style="display:none;">
-                <div class="modal-content">
+                <div class="modal-content modal-wide">
                     <h3>整理记忆</h3>
-                    <p>将指定时间段的碎片记忆整理合并为事件记忆</p>
+                    <p class="hint">先生成可编辑草稿。生成预览不会归档任何来源；只有确认某一组后，才会原子创建新事件并归档该组来源。</p>
+
                     <div class="form-group">
-                        <label class="form-label">快捷范围：</label>
-                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                            <button class="btn btn-sm" onclick="setConsolidateRange('today')">今天</button>
-                            <button class="btn btn-sm" onclick="setConsolidateRange('yesterday')">昨天</button>
-                            <button class="btn btn-sm" onclick="setConsolidateRange('last7')">最近7天</button>
-                            <button class="btn btn-sm" onclick="setConsolidateRange('all_fragments')">全部未归档碎片</button>
+                        <label class="form-label">整理范围：</label>
+                        <select id="consolidateMode" class="select-input" onchange="updateConsolidateMode()">
+                            <option value="selected" id="consolidateSelectedOption">整理当前选中</option>
+                            <option value="date">按日期整理</option>
+                        </select>
+                    </div>
+
+                    <div id="consolidateSelectedFields" class="form-group">
+                        <p class="hint">当前选中 <span id="consolidateSelectedCount">0</span> 条活跃记忆。可混合碎片与事件；事件也能和后续同主题碎片再次整理。</p>
+                    </div>
+
+                    <div id="consolidateDateFields" style="display:none;">
+                        <div class="form-group">
+                            <label class="form-label">快捷范围：</label>
+                            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                <button class="btn btn-sm" onclick="setConsolidateRange('today')">今天</button>
+                                <button class="btn btn-sm" onclick="setConsolidateRange('yesterday')">昨天</button>
+                                <button class="btn btn-sm" onclick="setConsolidateRange('last7')">最近7天</button>
+                                <button class="btn btn-sm" onclick="setConsolidateRange('all_active')">全部活跃碎片/事件</button>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">开始日期：</label>
+                            <input type="date" id="consolidateDateStart" class="form-input">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">结束日期：</label>
+                            <input type="date" id="consolidateDateEnd" class="form-input">
                         </div>
                     </div>
-                    <div class="form-group">
-                        <label class="form-label">开始日期：</label>
-                        <input type="date" id="consolidateDateStart" class="form-input">
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label">结束日期：</label>
-                        <input type="date" id="consolidateDateEnd" class="form-input">
-                    </div>
-                    <div class="form-group">
-                        <p class="hint">整理过程会调用 AI 将这段时间内的碎片合并成完整事件，合并后的碎片将被标记为"已归档"。跨天的相关碎片也会被合并到一起。</p>
-                    </div>
+
+                    <div id="consolidateDrafts" style="margin-top:16px;"></div>
+
                     <div class="modal-actions">
-                        <button class="btn btn-secondary" onclick="closeConsolidateModal()">取消</button>
-                        <button class="btn btn-primary" onclick="doConsolidate()">开始整理</button>
+                        <button class="btn btn-secondary" onclick="closeConsolidateModal()">关闭</button>
+                        <button class="btn btn-secondary" id="confirmAllOrganizeBtn" style="display:none;" onclick="confirmAllOrganizeDrafts()">全部确认</button>
+                        <button class="btn btn-primary" id="consolidateGenerateBtn" onclick="doConsolidate()">生成预览</button>
                     </div>
                 </div>
             </div>
