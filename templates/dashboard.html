@@ -811,13 +811,20 @@
                 </div>
                 <div class="card" id="summary-backfill-card" style="margin-top:16px;">
                     <h4 style="margin:0 0 6px;">补齐缺失摘要</h4>
-                    <p class="section-desc">后台从已核实的断点继续补齐。生成期间聊天照常使用；全部成功后才一次性更新摘要进度。</p>
-                    <div id="summaryBackfillPreview" style="white-space:pre-wrap; font-size:13px; line-height:1.7; margin:10px 0;">正在读取缺失范围…</div>
-                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                        <button class="btn btn-secondary btn-sm" type="button" onclick="loadSummaryBackfillPreview()">刷新范围</button>
-                        <button class="btn btn-primary btn-sm" type="button" id="summaryBackfillStartBtn" onclick="startSummaryBackfill()">开始后台补齐</button>
+                    <p class="section-desc">先手动检查第一条未摘要消息，再启动后台补齐。生成期间聊天照常使用；全部成功后才一次性更新摘要进度。</p>
+                    <div style="display:flex; gap:8px; align-items:end; flex-wrap:wrap; margin:10px 0;">
+                        <div style="min-width:220px;">
+                            <label class="form-label" for="summaryBackfillStartId">第一条未摘要消息 ID</label>
+                            <input class="form-input" id="summaryBackfillStartId" type="number" min="1" step="1" value="7215">
+                        </div>
+                        <button class="btn btn-secondary btn-sm" type="button" onclick="loadSummaryBackfillPreview()">检查起点与范围</button>
                     </div>
-                    <div id="summaryBackfillResult" style="white-space:pre-wrap; margin-top:10px; font-size:13px;"></div>
+                    <div id="summaryBackfillPreview" style="white-space:pre-wrap; font-size:13px; line-height:1.7; margin:10px 0;">请点击“检查起点与范围”。</div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <button class="btn btn-primary btn-sm" type="button" id="summaryBackfillStartBtn" onclick="startSummaryBackfill()" disabled>开始后台补齐</button>
+                        <button class="btn btn-secondary btn-sm" type="button" onclick="refreshSummaryBackfillStatus()">手动刷新任务状态</button>
+                    </div>
+                    <div id="summaryBackfillResult" style="white-space:pre-wrap; margin-top:10px; font-size:13px;">任务尚未开始。</div>
                 </div>
 
                 <div class="card" id="summary-repair-card" style="margin-top:16px; display:none;">
@@ -1299,7 +1306,7 @@
         </main>
     </div>
 
-    <script src="/static/js/dashboard.js?v=3.33-summary-read"></script>
+    <script src="/static/js/dashboard.js?v=3.34-summary-backfill-manual"></script>
     <script src="/static/js/legacy-boundary.js?v=2"></script>
     <script src="/static/js/memory-bulk-restore.js?v=1"></script>
 </body>

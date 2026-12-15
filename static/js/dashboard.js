@@ -4388,6 +4388,7 @@ async function uploadDashboardIcon() {
 /* One-click legacy summary gap backfill. */
 let summaryBackfillJobId = null;
 let summaryBackfillPollTimer = null;
+let summaryBackfillPreviewState = null;
 
 function summaryBackfillFormatTime(value) {
     if (!value) return '未知';
@@ -4396,28 +4397,44 @@ function summaryBackfillFormatTime(value) {
     return d.toLocaleString('zh-CN', {hour12:false});
 }
 
+function summaryBackfillSelectedId() {
+    const input = document.getElementById('summaryBackfillStartId');
+    const value = Number(input && input.value);
+    if (!Number.isInteger(value) || value < 1) throw new Error('请输入有效的消息 ID');
+    return value;
+}
+
 async function loadSummaryBackfillPreview() {
     const previewEl = document.getElementById('summaryBackfillPreview');
     const resultEl = document.getElementById('summaryBackfillResult');
     const startBtn = document.getElementById('summaryBackfillStartBtn');
     if (!previewEl || !startBtn) return;
+    startBtn.disabled = true;
+    summaryBackfillPreviewState = null;
     try {
-        const resp = await fetch('/api/summary-backfill/preview', {cache:'no-store'});
+        const firstId = summaryBackfillSelectedId();
+        previewEl.textContent = '正在检查 #' + firstId + '…';
+        const resp = await fetch('/api/summary-backfill/preview?first_unsummarized_user_id=' +
+            encodeURIComponent(firstId), {cache:'no-store'});
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+        summaryBackfillPreviewState = data;
         previewEl.textContent =
-            '已核实摘要截止：用户消息 #' + data.verified_prior_checkpoint_user_id +
-            '\n从用户消息 #' + data.first_unsummarized_user_id + ' 开始补' +
-            '\n待生成：' + data.total_blocks + ' 个 × 8 轮摘要块' +
-            '\n补齐后仍保留最近 ' + data.remaining_rounds_after_backfill + ' 轮原文用于连续聊天' +
+            '你选择的第一条未摘要消息：#' + data.first_unsummarized_user_id +
+            '\n上一条 user：#' + data.previous_user_id +
+            '\n\n【上一条 user 预览】\n' + (data.previous_user_preview || '（空）') +
+            '\n\n【起点 user 预览】\n' + (data.selected_user_preview || '（空）') +
+            '\n\n待生成：' + data.total_blocks + ' 个 × 8 轮摘要块' +
+            '\n补齐后保留最近 ' + data.remaining_rounds_after_backfill + ' 轮原文' +
             '\n范围：' + summaryBackfillFormatTime(data.source_first_at) + ' → ' +
             summaryBackfillFormatTime(data.source_last_at) +
-            '\n补齐过程中不会改当前摘要；全部成功后才一次性切换。';
+            '\n目标 checkpoint：#' + data.target_checkpoint_user_id +
+            '\n\n这里只是预览，当前摘要还没有变化。确认起点对了再点“开始后台补齐”。';
         startBtn.disabled = false;
-        if (resultEl && !summaryBackfillJobId) resultEl.textContent = '';
+        if (resultEl && !summaryBackfillJobId) resultEl.textContent = '预览已完成，任务尚未开始。';
     } catch (err) {
-        previewEl.textContent = '暂时无法读取缺失范围：' + err.message;
-        startBtn.disabled = true;
+        previewEl.textContent = '检查失败：' + err.message;
+        if (resultEl) resultEl.textContent = '没有启动任何任务。';
     }
 }
 
@@ -4425,61 +4442,92 @@ async function startSummaryBackfill() {
     const btn = document.getElementById('summaryBackfillStartBtn');
     const result = document.getElementById('summaryBackfillResult');
     if (!btn || !result) return;
-    if (!confirm('开始后台补齐缺失摘要？生成期间可以继续聊天，完成后才会更新当前摘要。')) return;
-    btn.disabled = true;
-    result.textContent = '正在提交后台任务…';
     try {
-        const resp = await fetch('/api/summary-backfill/start', {method:'POST'});
+        const firstId = summaryBackfillSelectedId();
+        const p = summaryBackfillPreviewState;
+        if (!p || p.first_unsummarized_user_id !== firstId) {
+            result.textContent = '起点修改过了，请先重新点“检查起点与范围”。';
+            btn.disabled = true;
+            return;
+        }
+        if (!confirm('按当前预览从 #' + firstId + ' 开始后台补齐？全部成功后才会更新当前摘要。')) return;
+        btn.disabled = true;
+        result.textContent = '正在提交后台任务…';
+        const resp = await fetch('/api/summary-backfill/start', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({
+                first_unsummarized_user_id:firstId,
+                preview_token:p.preview_token,
+            }),
+        });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
         summaryBackfillJobId = data.job_id;
-        result.textContent = '后台补齐已开始：0 / ' + data.total_blocks + ' 块';
-        await pollSummaryBackfill();
+        result.textContent =
+            '后台任务已开始。\n进度：' + data.generated_blocks + ' / ' + data.total_blocks +
+            ' 块\n页面每 2.5 秒自动刷新；也可以点“手动刷新任务状态”。';
+        scheduleSummaryBackfillPoll();
     } catch (err) {
         result.textContent = '启动失败：' + err.message;
         btn.disabled = false;
     }
 }
 
-async function pollSummaryBackfill() {
+function scheduleSummaryBackfillPoll() {
+    clearTimeout(summaryBackfillPollTimer);
+    summaryBackfillPollTimer = setTimeout(refreshSummaryBackfillStatus, 2500);
+}
+
+async function refreshSummaryBackfillStatus() {
     const result = document.getElementById('summaryBackfillResult');
     const btn = document.getElementById('summaryBackfillStartBtn');
-    if (!summaryBackfillJobId || !result || !btn) return;
+    if (!result || !btn) return;
     try {
-        const resp = await fetch('/api/summary-backfill/job/' + encodeURIComponent(summaryBackfillJobId), {cache:'no-store'});
+        let url = '/api/summary-backfill/status';
+        if (summaryBackfillJobId) {
+            url = '/api/summary-backfill/job/' + encodeURIComponent(summaryBackfillJobId);
+        }
+        const resp = await fetch(url, {cache:'no-store'});
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+        if (data.status === 'none') {
+            result.textContent = '任务尚未开始。';
+            return;
+        }
+        summaryBackfillJobId = data.job_id || summaryBackfillJobId;
         if (data.status === 'succeeded') {
             result.textContent =
-                '补齐完成：' + data.generated_blocks + ' / ' + data.total_blocks + ' 块' +
-                '\n摘要进度已更新到 checkpoint #' + data.checkpoint_user_id +
-                '\n恢复前快照 #' + data.snapshot_id + ' 已保存。';
+                '补齐完成。\n进度：' + data.generated_blocks + ' / ' + data.total_blocks + ' 块' +
+                '\ncheckpoint：#' + data.checkpoint_user_id +
+                '\n恢复前快照：#' + data.snapshot_id;
             summaryBackfillJobId = null;
-            btn.disabled = false;
+            btn.disabled = true;
+            clearTimeout(summaryBackfillPollTimer);
             if (typeof loadThreads === 'function') await loadThreads().catch(() => {});
             return;
         }
         if (data.status === 'failed') {
             result.textContent =
-                '补齐失败，当前摘要没有切换。\n已完成生成：' +
+                '补齐失败，当前摘要没有切换。\n已生成：' +
                 data.generated_blocks + ' / ' + data.total_blocks + ' 块\n原因：' +
                 (data.error || '未知');
             summaryBackfillJobId = null;
             btn.disabled = false;
+            clearTimeout(summaryBackfillPollTimer);
             return;
         }
         result.textContent =
-            '后台补齐中：' + data.generated_blocks + ' / ' + data.total_blocks + ' 块' +
-            (data.current_block ? '\n正在生成第 ' + data.current_block + ' 块…' : '');
-        clearTimeout(summaryBackfillPollTimer);
-        summaryBackfillPollTimer = setTimeout(pollSummaryBackfill, 2500);
+            '后台任务正在运行。\n进度：' + data.generated_blocks + ' / ' + data.total_blocks + ' 块' +
+            (data.current_block ? '\n当前：第 ' + data.current_block + ' 块' : '') +
+            '\n页面每 2.5 秒自动刷新；也可以手动刷新。';
+        btn.disabled = true;
+        scheduleSummaryBackfillPoll();
     } catch (err) {
-        result.textContent = '状态暂时读取失败：' + err.message + '\n任务可能仍在后台运行，请不要重复点击。';
-        clearTimeout(summaryBackfillPollTimer);
-        summaryBackfillPollTimer = setTimeout(pollSummaryBackfill, 5000);
+        result.textContent = '状态读取失败：' + err.message + '\n不会因此重复启动任务。';
     }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    loadSummaryBackfillPreview().catch(() => {});
+    refreshSummaryBackfillStatus().catch(() => {});
 });

@@ -149,6 +149,9 @@ CLIENT_SYSTEM_CAPTURE = os.getenv("CLIENT_SYSTEM_CAPTURE", "false").lower() == "
 _last_client_system_capture = {
     "captured_at": None, "count": 0, "chars": 0, "hash": "", "content": ""
 }
+_last_client_request_capture = {
+    "captured_at": None, "count": 0, "messages": []
+}
 PARTITION_SESSION_ID = os.getenv("PARTITION_SESSION_ID", "")
 
 def get_active_session_id() -> str:
@@ -4690,6 +4693,33 @@ async def chat_completions(request: Request):
     body = await request.json()
     messages = body.get("messages", [])
 
+    # ---------- 客户端原始请求诊断（仅内存，供 Dashboard 核对注入位置） ----------
+    if CLIENT_SYSTEM_CAPTURE:
+        outline = []
+        for idx, msg in enumerate(messages):
+            value = msg.get("content")
+            if isinstance(value, list):
+                text_value = "\n".join(
+                    item.get("text", "")
+                    for item in value
+                    if isinstance(item, dict) and item.get("type") == "text"
+                )
+            else:
+                text_value = str(value or "")
+            outline.append({
+                "index": idx,
+                "role": str(msg.get("role") or ""),
+                "chars": len(text_value),
+                "hash": _short_hash_text(text_value),
+                "preview": text_value[:1200],
+            })
+        global _last_client_request_capture
+        _last_client_request_capture = {
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "count": len(messages),
+            "messages": outline,
+        }
+
     # ---------- 客户端system诊断（可只捕获、不注入） ----------
     raw_client_system_msgs = [m for m in messages if m.get("role") == "system"]
     if CLIENT_SYSTEM_CAPTURE and raw_client_system_msgs:
@@ -5802,21 +5832,36 @@ async def api_delete_historical_summary(summary_id: int):
 # ============================================================
 
 @app.get("/api/summary-backfill/preview")
-async def api_summary_backfill_preview():
+async def api_summary_backfill_preview(first_unsummarized_user_id: int = 7215):
     from summary_backfill import preview
     sid = get_active_session_id()
     if not sid:
         raise HTTPException(status_code=400, detail="active_session_id_required")
-    return await preview(sid)
+    return await preview(sid, first_unsummarized_user_id)
 
 
 @app.post("/api/summary-backfill/start")
-async def api_summary_backfill_start():
+async def api_summary_backfill_start(request: Request):
     from summary_backfill import start
     sid = get_active_session_id()
     if not sid:
         raise HTTPException(status_code=400, detail="active_session_id_required")
-    return await start(sid, generate_summary)
+    body = await request.json()
+    return await start(
+        sid,
+        int(body.get("first_unsummarized_user_id") or 0),
+        str(body.get("preview_token") or ""),
+        generate_summary,
+    )
+
+
+@app.get("/api/summary-backfill/status")
+async def api_summary_backfill_status():
+    from summary_backfill import latest_status
+    sid = get_active_session_id()
+    if not sid:
+        raise HTTPException(status_code=400, detail="active_session_id_required")
+    return latest_status(sid)
 
 
 @app.get("/api/summary-backfill/job/{job_id}")
@@ -7723,6 +7768,7 @@ async def get_client_system_diagnostic():
         "passthrough": CLIENT_SYSTEM_PASSTHROUGH,
         "capture_enabled": CLIENT_SYSTEM_CAPTURE,
         "last": _last_client_system_capture,
+        "request_outline": _last_client_request_capture,
     }
 
 

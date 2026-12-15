@@ -1,4 +1,4 @@
-"""One-click background backfill for the verified legacy summary gap."""
+"""One-click background backfill for a manually previewed legacy summary gap."""
 import asyncio
 import hashlib
 import json
@@ -12,8 +12,7 @@ _tasks = {}
 _session_active = {}
 _lock = asyncio.Lock()
 
-FIRST_UNSUMMARIZED_USER_ID = 7215
-VERIFIED_PRIOR_CHECKPOINT_USER_ID = 7213
+DEFAULT_FIRST_UNSUMMARIZED_USER_ID = 7215
 PARTITION_SIZE = 8
 
 
@@ -22,6 +21,7 @@ def _public(job):
         "job_id", "session_id", "status", "stage", "created_at", "finished_at",
         "error", "generated_blocks", "total_blocks", "current_block",
         "snapshot_id", "checkpoint_user_id", "a_start_round",
+        "first_unsummarized_user_id",
     )}
 
 
@@ -44,7 +44,21 @@ def _state_token(state):
     ], ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-async def _source(session_id):
+def _message_text(message):
+    value = message.get("content")
+    if isinstance(value, list):
+        return "\n".join(
+            item.get("text", "")
+            for item in value
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+    return str(value or "")
+
+
+async def _source(session_id, first_unsummarized_user_id):
+    if type(first_unsummarized_user_id) is not int or first_unsummarized_user_id <= 0:
+        raise HTTPException(400, "invalid_first_unsummarized_user_id")
+
     from database import get_pool, db_row_to_message
     from main import group_by_rounds
     from summary_boundary_realign import _find_start
@@ -80,7 +94,8 @@ async def _source(session_id):
         messages.append(m)
 
     rounds = group_by_rounds(messages)
-    start_round = _find_start(rounds, FIRST_UNSUMMARIZED_USER_ID)
+    start_round = _find_start(rounds, first_unsummarized_user_id)
+
     prior_users = [
         int(m["_history_id"])
         for rnd in rounds[:start_round]
@@ -88,8 +103,6 @@ async def _source(session_id):
         if m.get("role") == "user" and m.get("_history_id") is not None
     ]
     prior_checkpoint = prior_users[-1] if prior_users else 0
-    if prior_checkpoint != VERIFIED_PRIOR_CHECKPOINT_USER_ID:
-        raise HTTPException(409, "verified_boundary_no_longer_matches")
 
     complete_blocks = (len(rounds) - start_round) // PARTITION_SIZE
     if complete_blocks < 1:
@@ -116,6 +129,22 @@ async def _source(session_id):
             source_hash.update(str(row[key]).encode("utf-8"))
             source_hash.update(b"\x00")
 
+    selected_round = rounds[start_round]
+    selected_user = next(
+        (m for m in selected_round if m.get("role") == "user"), None
+    )
+    previous_round = rounds[start_round - 1] if start_round > 0 else []
+    previous_user = next(
+        (m for m in previous_round if m.get("role") == "user"), None
+    )
+
+    state_token = _state_token(state)
+    source_digest = source_hash.hexdigest()
+    preview_token = hashlib.sha256(json.dumps([
+        session_id, first_unsummarized_user_id, prior_checkpoint,
+        start_round, end_round, checkpoint, state_token, source_digest,
+    ], ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
     return {
         "state": state,
         "existing_parts": _parts(state["summary"]),
@@ -125,20 +154,26 @@ async def _source(session_id):
         "checkpoint": checkpoint,
         "prior_checkpoint": prior_checkpoint,
         "source_ids": source_ids,
-        "source_hash": source_hash.hexdigest(),
-        "state_token": _state_token(state),
+        "source_hash": source_digest,
+        "state_token": state_token,
+        "preview_token": preview_token,
         "total_rounds": len(rounds),
+        "selected_user": selected_user,
+        "previous_user": previous_user,
+        "first_unsummarized_user_id": first_unsummarized_user_id,
     }
 
 
-async def preview(session_id):
-    s = await _source(session_id)
+async def preview(session_id, first_unsummarized_user_id=DEFAULT_FIRST_UNSUMMARIZED_USER_ID):
+    s = await _source(session_id, int(first_unsummarized_user_id))
     first = s["blocks"][0][0]
     last = s["blocks"][-1][-1]
     return {
         "session_id": session_id,
-        "first_unsummarized_user_id": FIRST_UNSUMMARIZED_USER_ID,
-        "verified_prior_checkpoint_user_id": s["prior_checkpoint"],
+        "first_unsummarized_user_id": s["first_unsummarized_user_id"],
+        "previous_user_id": s["prior_checkpoint"],
+        "previous_user_preview": _message_text(s["previous_user"])[:1200] if s["previous_user"] else "",
+        "selected_user_preview": _message_text(s["selected_user"])[:1800] if s["selected_user"] else "",
         "start_round": s["start_round"],
         "target_a_start_round": s["end_round"],
         "target_checkpoint_user_id": s["checkpoint"],
@@ -146,6 +181,7 @@ async def preview(session_id):
         "remaining_rounds_after_backfill": s["total_rounds"] - s["end_round"],
         "source_first_at": str(first.get("created_at") or ""),
         "source_last_at": str(last.get("created_at") or ""),
+        "preview_token": s["preview_token"],
         "changes_on_preview": False,
     }
 
@@ -181,7 +217,7 @@ async def _commit(session_id, source, generated):
                 "summary_parts": source["existing_parts"],
                 "a_start_round": int(current["a_start_round"] or 0),
                 "summary_checkpoint_user_id": current["summary_checkpoint_user_id"],
-                "first_unsummarized_user_id": FIRST_UNSUMMARIZED_USER_ID,
+                "first_unsummarized_user_id": source["first_unsummarized_user_id"],
                 "saved_at": datetime.now(timezone.utc).isoformat(),
             }, ensure_ascii=False)
             snap = await conn.fetchrow(
@@ -199,16 +235,14 @@ async def _commit(session_id, source, generated):
     return int(snap["id"])
 
 
-async def _run(job, session_id, generator):
+async def _run(job, source, generator):
+    session_id = job["session_id"]
     job["status"] = "running"
     job["stage"] = "generating"
     try:
-        source = await _source(session_id)
-        job["total_blocks"] = len(source["blocks"])
         generated = []
         for index, block in enumerate(source["blocks"], start=1):
             job["current_block"] = index
-            job["stage"] = "generating"
             text = await generator(block, session_id)
             text = text.strip() if isinstance(text, str) else ""
             if not text:
@@ -233,12 +267,14 @@ async def _run(job, session_id, generator):
             _tasks.pop(job["job_id"], None)
 
 
-async def start(session_id, generator):
+async def start(session_id, first_unsummarized_user_id, preview_token, generator):
     async with _lock:
         active = _session_active.get(session_id)
         if active:
             return _public(_jobs[active])
-        source = await _source(session_id)
+        source = await _source(session_id, int(first_unsummarized_user_id))
+        if not preview_token or preview_token != source["preview_token"]:
+            raise HTTPException(409, "preview_stale_refresh_before_start")
         jid = uuid.uuid4().hex
         job = {
             "job_id": jid, "session_id": session_id, "status": "queued", "stage": "queued",
@@ -246,10 +282,11 @@ async def start(session_id, generator):
             "error": None, "generated_blocks": 0, "total_blocks": len(source["blocks"]),
             "current_block": 0, "snapshot_id": None, "checkpoint_user_id": None,
             "a_start_round": None,
+            "first_unsummarized_user_id": source["first_unsummarized_user_id"],
         }
         _jobs[jid] = job
         _session_active[session_id] = jid
-        _tasks[jid] = asyncio.create_task(_run(job, session_id, generator))
+        _tasks[jid] = asyncio.create_task(_run(job, source, generator))
         return _public(job)
 
 
@@ -258,6 +295,17 @@ def status(session_id, job_id):
     if not job or job.get("session_id") != session_id:
         return None
     return _public(job)
+
+
+def latest_status(session_id):
+    active = _session_active.get(session_id)
+    if active and active in _jobs:
+        return _public(_jobs[active])
+    matches = [j for j in _jobs.values() if j.get("session_id") == session_id]
+    if not matches:
+        return {"status": "none"}
+    matches.sort(key=lambda j: j.get("created_at") or "", reverse=True)
+    return _public(matches[0])
 
 
 def is_active(session_id):
