@@ -56,34 +56,25 @@
 - 历史资料只完成迁移程序和 dry-run 能力，未扫描、预览或写入 production 真实资料。
 - 当前代码未部署；production 仍运行旧 `8d6fee6...`。
 
-## 1.2 2026-12-15 production 摘要边界恢复
+## 1.2 2026-12-15 production 摘要恢复尝试与回滚
 
-用户明确授权直接恢复当前 production 摘要轮转。本次通过 SentinelX 连接服务器后，使用 production `8d6fee6...` 自带的 `summary_boundary_realign` 逻辑完成，不部署新代码、不修改 secret/Prompt/其他 runtime 配置。
+用户明确授权直接恢复当前 production 摘要轮转。通过 SentinelX 连接 production `8d6fee6...` 后，重新核实到真实边界：
 
-已确认并写入：
+- 最后一条已摘要 user：`#7213`
+- 第一条未摘要 user：`#7215`
+- boundary dry-run：checkpoint=7213，effective `a_start_round=2407`
 
-- production image：`8d6fee6f902af669007b1430a0b7399d848e437a`
-- active session：`有网关后的第一个窗口6.14`
-- 恢复前 summary SHA256：`0f960bd0683ec6e00ecbf890a72e2d4e9e4670fcfdcb62ef8b18b6e22412d54a`
-- 恢复后 summary SHA256：同上，正文未改变
+但 production 8d6 的 `build_partitioned_messages()` 会把 checkpoint 之后尚未摘要的全部 B 区原文注入聊天请求。由于当前积压约 494 轮，正式确认边界后下一次真实聊天请求膨胀到约 456k tokens，上游 `openai/gpt-4o-2024-11-20` 以 128k context limit 返回 HTTP 400。
+
+两次失败请求还会在调用聊天上游前先执行最多 2 次摘要轮转，因此 summary 曾短暂变化。随后已使用 repair snapshot ID 11 将 production 完整还原到恢复前状态：
+
+- summary SHA256：`0f960bd0683ec6e00ecbf890a72e2d4e9e4670fcfdcb62ef8b18b6e22412d54a`
 - summary chars：8588
-- 真实第一条未摘要 user message：`#7215`（2026-11-17 00:18 Asia/Shanghai）
-- 最后一条已摘要 user checkpoint：`#7213`
-- `a_start_round`：2420 -> 2407
-- `summary_checkpoint_user_id`：NULL -> 7213
-- repair snapshot ID：11
-- snapshot source：`repair_snapshot`
-- `requires_alignment=false`
-- 当前逻辑轮：2901
-- 当前 backlog：494 轮，即 61 个完整 8 轮块 + 6 轮余量
+- `a_start_round=2420`
+- `summary_checkpoint_user_id=NULL`
+- legacy boundary 再次处于未确认/暂停轮转状态
 
-边界证据：当前摘要最后一段明确覆盖 `#7213` 及 `#7214` assistant 对应内容；`#7215` 开始出现的新内容未进入摘要。写入前通过项目自身 round 分组逻辑 dry-run 得到 checkpoint=7213 / cursor=2407；正式 confirm 后自动创建快照并写入。
-
-后续行为：
-
-- 现有 8d6 每次真实聊天请求按原 `CACHE_MAX_ROTATIONS` 安全限制逐步追赶 backlog。
-- 未人为伪造聊天、未批量强跑 61 个模型摘要、未修改 `CACHE_MAX_ROTATIONS`。
-- 新产品分支的 daily summary / summary chunk 新架构仍未部署，不与本次 production 恢复混用。
+因此当前 production 聊天恢复为原 8d6 安全行为，摘要仍暂停。后续不得再次只写入旧边界 checkpoint；必须先解决“历史 backlog 全量进入 B 区聊天上下文”的兼容问题，或采用独立离线 backfill / bounded-B 方案。
 
 ## 2. 2026-12-11/12 部署事实
 
@@ -134,7 +125,7 @@
   `0f960bd0683ec6e00ecbf890a72e2d4e9e4670fcfdcb62ef8b18b6e22412d54a`
 - summary chars：8588
 - 历史 baseline：`a_start_round=2420`、`summary_checkpoint_user_id=null`、boundary=`legacy_cursor_only`
-- **当前 production（2026-12-15 恢复后）：`a_start_round=2407`、`summary_checkpoint_user_id=7213`、`requires_alignment=false`**
+- **当前 production（2026-12-15 回滚后）：`a_start_round=2420`、`summary_checkpoint_user_id=null`；摘要仍暂停，聊天恢复原 8d6 安全路径。**
 
 这些值用于部署/回滚异常核对，不代表应该主动迁移。
 
