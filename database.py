@@ -3983,6 +3983,35 @@ async def get_fragments_by_date_range(start_date, end_date):
         return [dict(r) for r in rows]
 
 
+async def get_organizable_memories_by_date(event_date):
+    """Return active Layer-1 fragments and Layer-2 events for one local date.
+
+    Existing events are intentionally eligible so later same-topic fragments can
+    be reorganized with them instead of leaving an event permanently sealed.
+    """
+    local_tz = dt_timezone(timedelta(hours=TIMEZONE_HOURS))
+    start_utc = datetime(
+        event_date.year, event_date.month, event_date.day, tzinfo=local_tz
+    ).astimezone(dt_timezone.utc)
+    end_utc = start_utc + timedelta(days=1)
+
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT id, content, importance, created_at, layer, title,
+                   is_active, merged_from, event_date
+            FROM memories
+            WHERE is_active = TRUE
+              AND layer IN (1, 2)
+              AND (
+                    (event_date IS NOT NULL AND event_date = $1)
+                 OR (event_date IS NULL AND created_at >= $2 AND created_at < $3)
+              )
+            ORDER BY COALESCE(event_date, $1), created_at, id
+        """, event_date, start_utc, end_utc)
+        return [dict(row) for row in rows]
+
+
 async def create_event_memory(title: str, content: str, importance: int, 
                                event_date, merged_from: list):
     """创建事件记忆（从碎片合并而来）"""
@@ -4036,43 +4065,93 @@ async def promote_to_core(memory_id: int, title: str = None):
             """, memory_id)
 
 
-async def merge_memories(memory_ids: list, new_title: str, new_content: str, 
+async def merge_memories(memory_ids: list, new_title: str, new_content: str,
                          importance: int, layer: int = 2):
-    """合并多条记忆为一条新记忆"""
+    """Atomically merge active memories with source coverage and importance floor.
+
+    Rora rule: final importance can never be lower than the highest-importance
+    source memory. Existing Layer-2 events may be sources, so later fragments
+    can extend/reorganize an earlier event.
+    """
     if not memory_ids:
         return None
-    
+    if len(set(memory_ids)) != len(memory_ids):
+        raise ValueError("记忆ID不能重复")
+    if not new_content or not str(new_content).strip():
+        raise ValueError("合并后内容不能为空")
+
     pool = await get_pool()
     async with pool.acquire() as conn:
-        # 获取原记忆的日期（取最早的）
-        rows = await conn.fetch("""
-            SELECT MIN(DATE(created_at)) as event_date
-            FROM memories WHERE id = ANY($1::int[])
-        """, memory_ids)
-        event_date = rows[0]['event_date'] if rows else None
-        
-        # 创建新记忆
-        row = await conn.fetchrow("""
-            INSERT INTO memories (content, importance, layer, title, is_active, merged_from, event_date)
-            VALUES ($1, $2, $3, $4, TRUE, $5, $6)
-            RETURNING id
-        """, new_content, importance, layer, new_title, memory_ids, event_date)
-        
-        new_id = row['id'] if row else None
-        
-        # 向量搜索：计算并保存 embedding
+        async with conn.transaction():
+            rows = await conn.fetch("""
+                SELECT id, importance, layer, is_active, event_date, created_at
+                FROM memories
+                WHERE id = ANY($1::int[])
+                ORDER BY id
+                FOR UPDATE
+            """, memory_ids)
+            by_id = {int(row["id"]): row for row in rows}
+            missing = [mid for mid in memory_ids if mid not in by_id]
+            if missing:
+                raise ValueError(f"记忆不存在: {missing}")
+            inactive = [mid for mid in memory_ids if not by_id[mid]["is_active"]]
+            if inactive:
+                raise ValueError(f"只能合并活跃记忆: {inactive}")
+
+            source_max_importance = max(
+                int(by_id[mid]["importance"] or 1) for mid in memory_ids
+            )
+            final_importance = max(
+                source_max_importance,
+                max(1, min(10, int(importance or 5))),
+            )
+            source_max_layer = max(
+                int(by_id[mid]["layer"] or 1) for mid in memory_ids
+            )
+            final_layer = max(2, int(layer or 2), source_max_layer)
+
+            source_dates = []
+            for mid in memory_ids:
+                row = by_id[mid]
+                if row["event_date"] is not None:
+                    source_dates.append(row["event_date"])
+                elif row["created_at"] is not None:
+                    source_dates.append(row["created_at"].date())
+            event_date = min(source_dates) if source_dates else None
+
+            created = await conn.fetchrow("""
+                INSERT INTO memories (
+                    content, importance, layer, title, is_active,
+                    merged_from, event_date
+                )
+                VALUES ($1, $2, $3, $4, TRUE, $5, $6)
+                RETURNING id
+            """,
+                str(new_content).strip(),
+                final_importance,
+                final_layer,
+                str(new_title or "").strip(),
+                memory_ids,
+                event_date,
+            )
+            new_id = created["id"] if created else None
+            if not new_id:
+                raise RuntimeError("创建合并记忆失败")
+
+            await conn.execute("""
+                UPDATE memories
+                SET is_active = FALSE
+                WHERE id = ANY($1::int[])
+            """, memory_ids)
+
         if MEMORY_VECTOR_ENABLED and new_id:
             try:
-                embedding = await compute_embedding(new_content)
+                embedding = await compute_embedding(str(new_content).strip())
                 if embedding:
                     await save_memory_embedding(conn, new_id, embedding)
-            except Exception as e:
-                print(f"⚠️ 合并记忆embedding计算失败（id={new_id}）: {e}")
-        
-        # 将原记忆标记为不活跃
-        if new_id:
-            await deactivate_memories(memory_ids)
-        
+            except Exception as exc:
+                print(f"⚠️ 合并记忆embedding计算失败（id={new_id}）: {exc}")
+
         return new_id
 
 
