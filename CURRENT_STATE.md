@@ -6,11 +6,11 @@ Updated: 2026-12-15
 - Production container: `863bb1d6b00d`
 - Production image: `vmbu1c10l0mqndg655iqc9av:62655e528d81c73d6e6e254c6e335fee90738148`
 - Production code behavior includes the Dec 15 Worldbook/cache placement hotfix through commit `62655e528d81c73d6e6e254c6e335fee90738148`.
-- The memory self-copy fix on `fix/memory-self-copy-dedupe-2026-12-15` is tested but NOT deployed yet.
+- The memory self-copy fix on `fix/memory-self-copy-dedupe-2026-12-15` has been hot-patched into the current production container and the same source is committed to GitHub. The Docker image itself is still tagged from `62655e...`, so a future Coolify rebuild must be pointed at the new branch/commit to make the deployment durable.
 
 ## Active development branch
 - Branch: `fix/memory-self-copy-dedupe-2026-12-15`
-- Functional implementation head before state-document commits: `ef2c334231026bf8528ff0b6eb747c411efb0b62`
+- Latest tested functional code before this state update: `b2a29b363424ba80075c029d7953c5574af4cf11`
 - Base branch: `hotfix/client-context-diagnostic-2026-12-15`
 
 ## Confirmed memory root cause
@@ -86,3 +86,31 @@ Do not modify the current production summary checkpoint as part of memory cleanu
 - Final order: stable cached history -> Worldbook/client transient context -> dynamic recall/time/current user.
 - Active tool chain remains Worldbook -> assistant(tool_calls) -> tool.
 - Multimodal current user content remains intact.
+
+
+## 2026-12-15 recent-memory cleanup update
+- Production hot-patch files: `main.py`, `memory_extractor.py`, `database.py`.
+- Pre-hotpatch file backup: `/home/ubuntu/backups/20261215-memory-self-copy-hotpatch-before/`.
+- Container restarted successfully; Uvicorn startup, DB pool and pgvector startup all confirmed in logs.
+- Second full memory backup before recent consolidation:
+  `/home/ubuntu/backups/rora-memories-before-recent-consolidation-20261215-202649.json`
+  - rows: 2777
+  - SHA256: `abf8b65443d2e23528b13b6f50a22bec645d738a36e67817de9a272006bc0a64`
+- 2026-12-15 canary consolidation:
+  - 35 Layer-1 fragments -> 9 Layer-2 events
+  - 34 fragments archived by the consolidator
+  - fragment 2744 (pure assistant reply-strategy reflection) archived manually
+  - event contents 2773, 2775, 2777 were manually neutralized to remove assistant self-interpretation
+- Recent consolidation 2026-12-07,08,09,10,11,12,14:
+  - 108 Layer-1 fragments processed
+  - 107 archived
+  - 50 Layer-2 events created
+  - one fragment remains active: ID 2610
+- Current memory counts after cleanup:
+  - total rows: 2827
+  - active: 771
+  - active Layer 1: 581
+  - active Layer 2: 190
+  - inactive: 2056
+- A quality scan of the new Layer-2 events found no true assistant-self-reflection residue; the only string hit for “我必须” was part of Sasa's event wording, not an AI strategy statement.
+- Do not force-convert ID 2610 through unsafe/manual workarounds; it remains intact and active.
