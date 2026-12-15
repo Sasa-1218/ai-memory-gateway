@@ -100,6 +100,20 @@ hotfix 行为：
 - 新接口已实测挂载：`/api/summary-backfill/preview`、`/api/summary-backfill/start`、`/api/summary-backfill/status`、`/api/summary-backfill/job/{job_id}`。Dashboard JS cache key 已更新到 `v=3.34-summary-backfill-manual`。
 - production 当前 summary 仍保持原 hash `0f960bd0683ec6e00ecbf890a72e2d4e9e4670fcfdcb62ef8b18b6e22412d54a`、`a_start_round=2420`、checkpoint NULL；backfill 尚未由用户点击启动。
 
+### 1.4 2026-12-15 Kelivo 客户端上下文兼容专项状态
+
+摘要恢复过程中发现 Kelivo client system 长度从 1657/1671 等值在 2026-12-15 00:48 UTC 起连续变为 991 字（hash `2e01f857ad`，内容为 `<available_skills>...`）。
+
+当前已确认：
+
+- Gateway 自身 System Prompt、长期记忆、现有 summary、最近约 8 轮 DB 原文、当前时间注入仍正常进入聊天上下文。
+- 12 月 2 日以后 partition 模式会丢弃客户端携带的旧 user/assistant 历史，以 DB 历史替代；若 Kelivo 的 BOTTOM_OF_CHAT 世界书以 user/assistant 形式发送，存在被误删的兼容风险。
+- 当前 production 只新增了“最近一次原始 request outline”诊断：role / chars / hash / 前 1200 字 preview；完整原始 messages 和最终 upstream messages 全文查看器尚未上线。
+- 历史服务器日志未保存每轮完整 request body，因此无法恢复 08:31 那个 1657 字 system 的完整正文。
+- 世界书专项后续必须与摘要 backfill 分开处理；在该专项查清前不启动 backfill、不再修改 summary/cursor/checkpoint。
+
+详见最新 `docs/HANDOFF-2026-12-15.md`。
+
 ## 2. 2026-12-11/12 部署事实
 
 ### 已完成
