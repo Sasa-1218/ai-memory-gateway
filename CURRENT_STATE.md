@@ -1,14 +1,14 @@
 # Rora Gateway 当前状态
 
-最后更新：2026-12-14（Asia/Shanghai）
+最后更新：2026-12-15（Asia/Shanghai）
 
 > 本页是长期项目当前真实状态首页。事实优先级：实际生产/仓库/数据库状态 > 本页 > 最新 handoff > 当前产品规格 > 历史 handoff / audit / 旧聊天。旧文档中与本页或当前产品规格冲突的设计，不得继续当成当前要求。
 
 ## 1. 当前版本与生产状态
 
 - 当前开发分支：`feature/rora-product-rework-2026-12-12`
-- 分支建立点：`4db1ff94a98adb979efaf9c7635c5dea176e45ba`（`cac217...` 之后仅 docs-only）。
-- 当前工作树包含本轮产品重构的未提交代码、测试与文档；尚未 commit / push / deploy。
+- 当前远端开发 HEAD：`4e23624586e7eceb8fb1ea11e02b5d001abc7ccb`（`Implement traceable Rora product workflows`）。
+- 该开发成果已 commit / push，但**尚未部署**；production 仍运行 `8d6fee6...`。
 - 2026-12-12 开始本轮文档收口前，远端代码 HEAD：`cac2172154e2f6a9f35a13d9beb9641030ec932d`
 - `cac217...` 已经实际部署到 production；Codex 曾确认运行容器 `f1e9cfc04593`。
 - 当前用户结论：**cac217 的核心代码已经上线，但 Dashboard / Continuity / IO / 设置中心产品验收不通过。**
@@ -55,6 +55,35 @@
 - production `io-perception-bridge` 当前没有可供 Gateway 调用的 HTTP refresh 入口；Gateway 已提供明确 503/保留旧快照行为，但“手工重新获取”真实部署接线仍是上线前缺口。
 - 历史资料只完成迁移程序和 dry-run 能力，未扫描、预览或写入 production 真实资料。
 - 当前代码未部署；production 仍运行旧 `8d6fee6...`。
+
+## 1.2 2026-12-15 production 摘要边界恢复
+
+用户明确授权直接恢复当前 production 摘要轮转。本次通过 SentinelX 连接服务器后，使用 production `8d6fee6...` 自带的 `summary_boundary_realign` 逻辑完成，不部署新代码、不修改 secret/Prompt/其他 runtime 配置。
+
+已确认并写入：
+
+- production image：`8d6fee6f902af669007b1430a0b7399d848e437a`
+- active session：`有网关后的第一个窗口6.14`
+- 恢复前 summary SHA256：`0f960bd0683ec6e00ecbf890a72e2d4e9e4670fcfdcb62ef8b18b6e22412d54a`
+- 恢复后 summary SHA256：同上，正文未改变
+- summary chars：8588
+- 真实第一条未摘要 user message：`#7215`（2026-11-17 00:18 Asia/Shanghai）
+- 最后一条已摘要 user checkpoint：`#7213`
+- `a_start_round`：2420 -> 2407
+- `summary_checkpoint_user_id`：NULL -> 7213
+- repair snapshot ID：11
+- snapshot source：`repair_snapshot`
+- `requires_alignment=false`
+- 当前逻辑轮：2901
+- 当前 backlog：494 轮，即 61 个完整 8 轮块 + 6 轮余量
+
+边界证据：当前摘要最后一段明确覆盖 `#7213` 及 `#7214` assistant 对应内容；`#7215` 开始出现的新内容未进入摘要。写入前通过项目自身 round 分组逻辑 dry-run 得到 checkpoint=7213 / cursor=2407；正式 confirm 后自动创建快照并写入。
+
+后续行为：
+
+- 现有 8d6 每次真实聊天请求按原 `CACHE_MAX_ROTATIONS` 安全限制逐步追赶 backlog。
+- 未人为伪造聊天、未批量强跑 61 个模型摘要、未修改 `CACHE_MAX_ROTATIONS`。
+- 新产品分支的 daily summary / summary chunk 新架构仍未部署，不与本次 production 恢复混用。
 
 ## 2. 2026-12-11/12 部署事实
 
@@ -104,9 +133,8 @@
 - 当前 summary SHA256：
   `0f960bd0683ec6e00ecbf890a72e2d4e9e4670fcfdcb62ef8b18b6e22412d54a`
 - summary chars：8588
-- `a_start_round=2420`
-- `summary_checkpoint_user_id=null`
-- boundary：`legacy_cursor_only`
+- 历史 baseline：`a_start_round=2420`、`summary_checkpoint_user_id=null`、boundary=`legacy_cursor_only`
+- **当前 production（2026-12-15 恢复后）：`a_start_round=2407`、`summary_checkpoint_user_id=7213`、`requires_alignment=false`**
 
 这些值用于部署/回滚异常核对，不代表应该主动迁移。
 
