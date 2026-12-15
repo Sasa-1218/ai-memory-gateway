@@ -167,6 +167,21 @@ class RoraProductPostgresTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "organizer_task_order_changed"):
             await self.product.reorder_organizer_tasks([diary_task["id"], 999999])
 
+    async def test_daily_summary_and_diary_day_queues_are_independent_and_idempotent(self):
+        daily = await self.product.ensure_day_organizer_task(
+            "daily_summary", "s", "2026-12-01", "summary-model")
+        daily_again = await self.product.ensure_day_organizer_task(
+            "daily_summary", "s", "2026-12-01", "summary-model")
+        diary = await self.product.ensure_day_organizer_task(
+            "diary", "s", "2026-12-01", "diary-model", "next_day")
+        self.assertEqual(daily["id"], daily_again["id"])
+        self.assertNotEqual(daily["id"], diary["id"])
+        self.assertEqual(diary["organizer_mode"], "next_day")
+        await self.product.set_organizer_task_result(daily["id"], "failed", error="test")
+        failed_again = await self.product.ensure_day_organizer_task(
+            "daily_summary", "s", "2026-12-01", "summary-model")
+        self.assertEqual(failed_again["id"], daily["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

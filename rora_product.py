@@ -203,11 +203,14 @@ async def init_product_tables() -> None:
           source_message_count INTEGER NOT NULL DEFAULT 0,
           segments JSONB NOT NULL DEFAULT '[]'::jsonb,
           generator_model TEXT NOT NULL DEFAULT '',
+          organizer_mode TEXT NOT NULL DEFAULT '',
           last_error TEXT NOT NULL DEFAULT '',
           result JSONB NOT NULL DEFAULT '{}'::jsonb,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
+        await conn.execute("""ALTER TABLE organizer_tasks
+          ADD COLUMN IF NOT EXISTS organizer_mode TEXT NOT NULL DEFAULT ''""")
         await conn.execute("""CREATE INDEX IF NOT EXISTS idx_organizer_tasks_queue
           ON organizer_tasks(status,priority,created_at)""")
         await conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS idx_organizer_task_active_day
@@ -350,6 +353,101 @@ async def list_summary_chunks(session_id: str = "", start: date | str | None = N
     return [_iso(dict(row)) for row in rows]
 
 
+def select_runtime_summary_parts(summary_parts: list[str], chunks: list[dict],
+                                 daily_summaries: list[dict], recent_days: int | None = None,
+                                 today: date | None = None) -> dict:
+    """Select chat-time summaries without mutating the persisted cache state.
+
+    Only an exact, ordered suffix of ``summary_parts`` is considered traceable.
+    Everything before it remains an opaque legacy prefix.  A finalized daily
+    summary may replace only chunks that explicitly point at that summary.
+    """
+    original = [str(part) for part in (summary_parts or [])]
+    active_chunks = [item for item in (chunks or []) if item.get("status", "active") == "active"]
+    active_chunks.sort(key=lambda item: (str(item.get("source_start_at") or ""), int(item.get("id") or 0)))
+    daily_by_id = {
+        int(item["id"]): item for item in (daily_summaries or [])
+        if item.get("id") and item.get("status", "active") == "active"
+    }
+    cutoff = None
+    if recent_days is not None:
+        days = max(0, min(int(recent_days), 30))
+        cutoff = (today or datetime.now(BEIJING).date()) - timedelta(days=max(0, days - 1)) if days else date.max
+    matched = 0
+    maximum = min(len(original), len(active_chunks))
+    for size in range(maximum, 0, -1):
+        if [str(item.get("content") or "") for item in active_chunks[-size:]] == original[-size:]:
+            matched = size
+            break
+    if not original:
+        return {
+            "parts": [], "fallback": False, "fallback_reason": "", "selected": [],
+            "legacy_prefix_count": 0, "traceable_suffix_count": 0,
+            "finalized_daily_summary_count": 0, "active_summary_chunk_count": 0,
+            "omitted": [],
+        }
+    if not matched:
+        reason = "no_tracked_chunks" if not active_chunks else "strict_suffix_mismatch"
+        return {
+            "parts": original, "fallback": True, "fallback_reason": reason,
+            "selected": [{"kind": "legacy_summary_prefix", "chars": len(part)} for part in original],
+            "legacy_prefix_count": len(original), "traceable_suffix_count": 0,
+            "finalized_daily_summary_count": 0, "active_summary_chunk_count": 0,
+            "omitted": [{"kind": "daily_summary", "reason": reason}],
+        }
+
+    legacy = original[:-matched]
+    tracked = active_chunks[-matched:]
+    selected = [{"kind": "legacy_summary_prefix", "chars": len(part)} for part in legacy]
+    result = list(legacy)
+    emitted_daily: set[int] = set()
+    daily_count = 0
+    chunk_count = 0
+    omitted = []
+    for chunk in tracked:
+        daily_id = int(chunk.get("daily_summary_id") or 0)
+        daily = daily_by_id.get(daily_id) if daily_id else None
+        if daily:
+            if daily_id in emitted_daily:
+                omitted.append({"kind": "summary_chunk", "id": chunk.get("id"),
+                                "reason": "replaced_by_daily_summary"})
+                continue
+            daily_date = _date(daily.get("summary_date"))
+            if cutoff and daily_date and daily_date < cutoff:
+                emitted_daily.add(daily_id)
+                omitted.append({"kind": "daily_summary", "id": daily_id,
+                                "reason": "outside_recent_window"})
+                continue
+            title = str(daily.get("title") or "").strip()
+            content = str(daily.get("content") or "").strip()
+            label = str(daily.get("summary_date") or "")
+            rendered = (f"【{label}】{title}\n" if title else f"【{label}】\n") + content
+            result.append(rendered)
+            selected.append({"kind": "daily_summary", "id": daily_id,
+                             "date": label, "chars": len(rendered)})
+            emitted_daily.add(daily_id)
+            daily_count += 1
+        else:
+            content = str(chunk.get("content") or "")
+            result.append(content)
+            selected.append({"kind": "summary_chunk", "id": chunk.get("id"),
+                             "chars": len(content)})
+            chunk_count += 1
+    return {
+        "parts": result, "fallback": False, "fallback_reason": "", "selected": selected,
+        "legacy_prefix_count": len(legacy), "traceable_suffix_count": matched,
+        "finalized_daily_summary_count": daily_count,
+        "active_summary_chunk_count": chunk_count, "omitted": omitted,
+    }
+
+
+async def build_runtime_summary_selection(session_id: str, summary_parts: list[str],
+                                          recent_days: int | None = None) -> dict:
+    chunks = await list_summary_chunks(session_id=session_id, limit=1000)
+    daily = await list_daily_summaries(session_id=session_id, limit=1000)
+    return select_runtime_summary_parts(summary_parts, chunks, daily, recent_days)
+
+
 async def _snapshot(conn, table: str, versions: str, foreign_key: str,
                     row_id: int, reason: str) -> dict | None:
     row = await conn.fetchrow(f"SELECT * FROM {table} WHERE id=$1 FOR UPDATE", row_id)
@@ -487,7 +585,8 @@ async def soft_delete_daily_summary(summary_id: int, deleted: bool = True) -> di
 
 
 async def enqueue_organizer_task(kind: str, session_id: str, target_date: date | str,
-                                 model: str = "", gap_minutes: int = 90) -> dict:
+                                 model: str = "", gap_minutes: int = 90,
+                                 mode: str = "") -> dict:
     if kind not in {"daily_summary", "diary", "topic_todo", "migration"}:
         raise ValueError("invalid_task_kind")
     preview = await conversation_day_segments(session_id, target_date, gap_minutes)
@@ -497,38 +596,55 @@ async def enqueue_organizer_task(kind: str, session_id: str, target_date: date |
         priority = int(await conn.fetchval("SELECT COALESCE(MAX(priority),0)+100 FROM organizer_tasks") or 100)
         row = await conn.fetchrow("""INSERT INTO organizer_tasks(
           stable_id,task_kind,source_session_id,target_date,priority,source_message_ids,
-          source_start_at,source_end_at,source_message_count,segments,generator_model)
-          VALUES($1,$2,$3,$4,$5,$6::bigint[],$7,$8,$9,$10::jsonb,$11) RETURNING *""",
+          source_start_at,source_end_at,source_message_count,segments,generator_model,organizer_mode)
+          VALUES($1,$2,$3,$4,$5,$6::bigint[],$7,$8,$9,$10::jsonb,$11,$12) RETURNING *""",
           str(uuid.uuid4()), kind, session_id, _date(target_date), priority, ids,
           _timestamp(preview["segments"][0]["source_start_at"]) if ids else None,
           _timestamp(preview["segments"][-1]["source_end_at"]) if ids else None,
           preview["message_count"], json.dumps(preview["segments"], ensure_ascii=False),
-          str(model or "")[:160])
+          str(model or "")[:160], str(mode or "")[:40])
     return _iso(dict(row))
 
 
-async def ensure_previous_day_diary_task(session_id: str, model: str = "") -> dict | None:
-    target = datetime.now(BEIJING).date() - timedelta(days=1)
+async def ensure_day_organizer_task(kind: str, session_id: str, target: date | str,
+                                    model: str = "", mode: str = "") -> dict | None:
+    target = _date(target)
+    if not target:
+        raise ValueError("valid_target_date_required")
     preview = await conversation_day_segments(session_id, target)
     if not preview["message_count"]:
         return None
     pool = await db.get_pool()
     async with pool.acquire() as conn:
         existing = await conn.fetchrow("""SELECT * FROM organizer_tasks
-          WHERE task_kind='diary' AND source_session_id=$1 AND target_date=$2
-            AND status!='removed' ORDER BY id DESC LIMIT 1""", session_id, target)
+          WHERE task_kind=$1 AND source_session_id=$2 AND target_date=$3
+            AND status!='removed' ORDER BY id DESC LIMIT 1""", kind, session_id, target)
+        if not existing and kind == "daily_summary":
+            existing = await conn.fetchrow("""SELECT * FROM daily_summaries
+              WHERE source_session_id=$1 AND summary_date=$2 AND status='active'
+              ORDER BY id DESC LIMIT 1""", session_id, target)
     if existing:
         return _iso(dict(existing))
     try:
-        return await enqueue_organizer_task("diary", session_id, target, model)
+        return await enqueue_organizer_task(kind, session_id, target, model, mode=mode)
     except Exception:
         async with pool.acquire() as conn:
             existing = await conn.fetchrow("""SELECT * FROM organizer_tasks
-              WHERE task_kind='diary' AND source_session_id=$1 AND target_date=$2
-                AND status!='removed' ORDER BY id DESC LIMIT 1""", session_id, target)
+              WHERE task_kind=$1 AND source_session_id=$2 AND target_date=$3
+                AND status!='removed' ORDER BY id DESC LIMIT 1""", kind, session_id, target)
         if existing:
             return _iso(dict(existing))
         raise
+
+
+async def ensure_previous_day_diary_task(session_id: str, model: str = "") -> dict | None:
+    target = datetime.now(BEIJING).date() - timedelta(days=1)
+    return await ensure_day_organizer_task("diary", session_id, target, model, "next_day")
+
+
+async def ensure_previous_day_daily_summary_task(session_id: str, model: str = "") -> dict | None:
+    target = datetime.now(BEIJING).date() - timedelta(days=1)
+    return await ensure_day_organizer_task("daily_summary", session_id, target, model)
 
 
 async def list_organizer_tasks(limit: int = 200) -> list[dict]:

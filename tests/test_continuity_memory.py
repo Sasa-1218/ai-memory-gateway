@@ -58,33 +58,29 @@ class ContinuityParserTests(unittest.TestCase):
 
 class ContinuityWindowTests(unittest.IsolatedAsyncioTestCase):
     async def test_recent_two_days_is_exactly_two_beijing_calendar_days(self):
-        captured = {}
-
-        async def fake_diaries(start, end, limit):
-            captured.update(start=start, end=end, limit=limit)
-            return []
-
-        with patch("continuity_memory.list_diary_entries", side_effect=fake_diaries), \
-             patch("continuity_memory.list_topic_cards", new=AsyncMock(return_value=[])), \
+        with patch("continuity_memory.list_topic_cards", new=AsyncMock(return_value=[])), \
              patch("continuity_memory.list_todos", new=AsyncMock(return_value=[])):
             result = await build_continuity_context_diagnostics(2, 3500, True, True)
 
-        self.assertEqual((captured["end"] - captured["start"]).days, 1)
         self.assertEqual(result["requested_days"], 2)
         self.assertEqual(result["estimated_tokens"], 0)
+        self.assertEqual(result["candidate_counts"]["diary"], 0)
+        self.assertTrue(any(item["kind"] == "diary" for item in result["omitted"]))
 
-    async def test_preview_reports_selected_dates_and_budget_omissions(self):
-        summaries = [
-            {"id": 1, "date_start": "2026-12-02", "date_end": "2026-12-02", "title": "短", "content": "内容"},
-            {"id": 2, "date_start": "2026-12-03", "date_end": "2026-12-03", "title": "长", "content": "很长" * 200},
-        ]
-        with patch("continuity_memory.list_diary_entries", new=AsyncMock(return_value=summaries)), \
-             patch("continuity_memory.list_topic_cards", new=AsyncMock(return_value=[])), \
+    async def test_preview_reports_topic_budget_and_summary_sources(self):
+        topics = [{"id": 2, "title": "长", "current_state": "很长" * 200,
+                   "background": "", "next_steps": []}]
+        selection = {"parts": ["旧摘要", "日摘要"], "selected": [
+            {"kind": "legacy_summary_prefix", "chars": 3},
+            {"kind": "daily_summary", "id": 9, "chars": 4}],
+            "legacy_prefix_count": 1, "finalized_daily_summary_count": 1,
+            "active_summary_chunk_count": 0, "omitted": []}
+        with patch("continuity_memory.list_topic_cards", new=AsyncMock(return_value=topics)), \
              patch("continuity_memory.list_todos", new=AsyncMock(return_value=[])):
-            result = await build_continuity_context_diagnostics(2, 150, True, True)
+            result = await build_continuity_context_diagnostics(2, 150, True, True, selection)
 
-        self.assertIn("2026-12-02", result["included_dates"])
         self.assertTrue(any(x["id"] == 2 and x["reason"] == "character_budget" for x in result["omitted"]))
         self.assertGreater(result["estimated_tokens"], 0)
+        self.assertEqual(result["candidate_counts"]["daily_summary"], 1)
 
 if __name__=="__main__": unittest.main()

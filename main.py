@@ -91,12 +91,15 @@ from rora_product import (
     list_summary_chunks, save_daily_summary, list_daily_summaries,
     list_daily_summary_versions, restore_daily_summary_version,
     soft_delete_daily_summary,
-    enqueue_organizer_task, ensure_previous_day_diary_task, list_organizer_tasks,
+    enqueue_organizer_task, ensure_previous_day_diary_task,
+    ensure_previous_day_daily_summary_task, ensure_day_organizer_task,
+    build_runtime_summary_selection, list_organizer_tasks,
     reorder_organizer_tasks,
     update_organizer_task, set_organizer_task_result,
     source_messages_for, parse_migration_text, prepare_migration, apply_migration,
     rollback_migration, verified_messages,
-    DIARY_PROMPT_SAME_DAY, DIARY_PROMPT_NEXT_DAY, DAILY_SUMMARY_PROMPT,
+    DIARY_PROMPT_SAME_DAY, DIARY_PROMPT_NEXT_DAY, SUMMARY_CHUNK_PROMPT,
+    DAILY_SUMMARY_PROMPT,
 )
 
 # ============================================================
@@ -143,7 +146,10 @@ GATEWAY_SECRET = os.getenv("GATEWAY_SECRET", "")
 
 # 外部入口分别控制，默认保持现有聊天/推送可用；新实验入口默认关闭。
 CHAT_API_ENABLED = os.getenv("CHAT_API_ENABLED", "true").lower() == "true"
-PUSH_TRIGGER_ENABLED = os.getenv("PUSH_TRIGGER_ENABLED", "true").lower() == "true"
+PUSH_TRIGGER_ENABLED = os.getenv("PUSH_TRIGGER_ENABLED", "false").lower() == "true"
+# The legacy Shadow Push implementation remains available for diagnostics, but
+# cannot run in the current product unless deployment explicitly approves it.
+LEGACY_PUSH_PRODUCT_APPROVED = os.getenv("LEGACY_PUSH_PRODUCT_APPROVED", "false").lower() == "true"
 HEALTH_PUSH_ENABLED = os.getenv("HEALTH_PUSH_ENABLED", "false").lower() == "true"
 STATUS_PUSH_ENABLED = os.getenv("STATUS_PUSH_ENABLED", "false").lower() == "true"
 
@@ -170,7 +176,16 @@ CONTINUITY_RECENT_DAYS = max(0, min(int(os.getenv("CONTINUITY_RECENT_DAYS", "2")
 CONTINUITY_MAX_CHARS = max(0, min(int(os.getenv("CONTINUITY_MAX_CHARS", "3500")), 20000))
 CONTINUITY_INCLUDE_TOPICS = os.getenv("CONTINUITY_INCLUDE_TOPICS", "true").lower() == "true"
 CONTINUITY_INCLUDE_TODOS = os.getenv("CONTINUITY_INCLUDE_TODOS", "true").lower() == "true"
-DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "true").lower() == "true"
+DIARY_AUTO_SYNC_SUMMARY_ENABLED = os.getenv("DIARY_AUTO_SYNC_SUMMARY_ENABLED", "false").lower() == "true"
+DAILY_SUMMARY_AUTO_ENABLED = os.getenv("DAILY_SUMMARY_AUTO_ENABLED", "false").lower() == "true"
+DAILY_SUMMARY_AUTO_TIME = os.getenv("DAILY_SUMMARY_AUTO_TIME", "09:00").strip()
+DAILY_SUMMARY_MODEL = os.getenv("DAILY_SUMMARY_MODEL", "").strip()
+DIARY_AUTO_ENABLED = os.getenv("DIARY_AUTO_ENABLED", "false").lower() == "true"
+DIARY_AUTO_MODE = os.getenv("DIARY_AUTO_MODE", "next_day").strip()
+DIARY_AUTO_TIME = os.getenv("DIARY_AUTO_TIME", "09:15").strip()
+DIARY_AUTO_SILENCE_MINUTES = max(10, min(int(os.getenv("DIARY_AUTO_SILENCE_MINUTES", "180")), 1440))
+DIARY_MODEL = os.getenv("DIARY_MODEL", "").strip()
+_product_automation_last = {"daily_summary": "not_run", "diary": "not_run"}
 CONTINUITY_AUTO_ORGANIZE_ENABLED = os.getenv("CONTINUITY_AUTO_ORGANIZE_ENABLED", "false").lower() == "true"
 CONTINUITY_AUTO_POLL_MINUTES = max(30, min(int(os.getenv("CONTINUITY_AUTO_POLL_MINUTES", "1440")), 10080))
 CONTINUITY_AUTO_SILENCE_MINUTES = max(10, min(int(os.getenv("CONTINUITY_AUTO_SILENCE_MINUTES", "180")), 1440))
@@ -591,13 +606,21 @@ def invalidate_system_prompt_cache():
 
 async def _initialize_missing_continuity_defaults(db_cfg: dict) -> list[str]:
     """Apply the continuity v2 product defaults without replacing existing values."""
-    migration_key = "CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED"
+    migration_key = "RORA_PRODUCT_AUTOMATION_V3_DEFAULTS_APPLIED"
     if str(db_cfg.get(migration_key) or "").lower() == "true":
         return []
 
     defaults = {
         "CONTINUITY_CONTEXT_ENABLED": "true",
-        "DIARY_AUTO_SYNC_SUMMARY_ENABLED": "true",
+        "DIARY_AUTO_SYNC_SUMMARY_ENABLED": "false",
+        "DAILY_SUMMARY_AUTO_ENABLED": "false",
+        "DAILY_SUMMARY_AUTO_TIME": "09:00",
+        "DAILY_SUMMARY_MODEL": "",
+        "DIARY_AUTO_ENABLED": "false",
+        "DIARY_AUTO_MODE": "next_day",
+        "DIARY_AUTO_TIME": "09:15",
+        "DIARY_AUTO_SILENCE_MINUTES": "180",
+        "DIARY_MODEL": "",
         "CONTINUITY_AUTO_ORGANIZE_ENABLED": "false",
         "CONTINUITY_INCLUDE_TOPICS": "true",
         "CONTINUITY_INCLUDE_TODOS": "true",
@@ -635,6 +658,14 @@ def _restore_dashboard_product_settings(db_cfg: dict) -> list[str]:
         ),
         "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
         "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+        "DAILY_SUMMARY_AUTO_ENABLED": lambda v: _parse_bool(v),
+        "DAILY_SUMMARY_AUTO_TIME": lambda v: _normalize_hhmm(v),
+        "DAILY_SUMMARY_MODEL": str,
+        "DIARY_AUTO_ENABLED": lambda v: _parse_bool(v),
+        "DIARY_AUTO_MODE": lambda v: _normalize_diary_mode(v),
+        "DIARY_AUTO_TIME": lambda v: _normalize_hhmm(v),
+        "DIARY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+        "DIARY_MODEL": str,
         "SUMMARY_ALERTS_ENABLED": lambda v: _parse_bool(v),
         "SUMMARY_ALERT_AFTER_FAILURES": lambda v: max(1, min(int(v), 10)),
         "SUMMARY_ALERT_COOLDOWN_HOURS": lambda v: max(1, min(int(v), 168)),
@@ -667,6 +698,7 @@ async def lifespan(app: FastAPI):
     global PARTITION_SESSION_ID
     experience_auto_task = None
     continuity_auto_task = None
+    product_organizer_auto_task = None
     if MEMORY_ENABLED:
         try:
             await init_tables()
@@ -741,6 +773,14 @@ async def lifespan(app: FastAPI):
                         "CONTINUITY_INCLUDE_TOPICS": lambda v: _parse_bool(v),
                         "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
                         "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
+                        "DAILY_SUMMARY_AUTO_ENABLED": lambda v: _parse_bool(v),
+                        "DAILY_SUMMARY_AUTO_TIME": lambda v: _normalize_hhmm(v),
+                        "DAILY_SUMMARY_MODEL": str,
+                        "DIARY_AUTO_ENABLED": lambda v: _parse_bool(v),
+                        "DIARY_AUTO_MODE": lambda v: _normalize_diary_mode(v),
+                        "DIARY_AUTO_TIME": lambda v: _normalize_hhmm(v),
+                        "DIARY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+                        "DIARY_MODEL": str,
                         "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
                         "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
                         "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
@@ -803,6 +843,7 @@ async def lifespan(app: FastAPI):
                 print(f"🔒 分区缓存已启用: X={CACHE_PARTITION_X}, 摘要模型={CACHE_SUMMARY_MODEL}")
             experience_auto_task = asyncio.create_task(_experience_card_auto_loop())
             continuity_auto_task = asyncio.create_task(_continuity_auto_loop())
+            product_organizer_auto_task = asyncio.create_task(_product_organizer_auto_loop())
             print(
                 "[experience-auto] "
                 + ("enabled" if EXPERIENCE_CARD_AUTO_GENERATE else "disabled")
@@ -826,6 +867,12 @@ async def lifespan(app: FastAPI):
         continuity_auto_task.cancel()
         try:
             await continuity_auto_task
+        except asyncio.CancelledError:
+            pass
+    if product_organizer_auto_task:
+        product_organizer_auto_task.cancel()
+        try:
+            await product_organizer_auto_task
         except asyncio.CancelledError:
             pass
     if MEMORY_ENABLED:
@@ -1754,6 +1801,19 @@ async def generate_summary(messages: list, session_id: str = "") -> str:
 
 近期连续性记录："""
 
+    # The reliable request/health/failure path stays unchanged, but the
+    # product meaning is now an internal 8-round summary chunk: no diary
+    # title, JSON, or model-generated source IDs.
+    prompt = f"""{SUMMARY_CHUNK_PROMPT}
+
+人称约定：“我”是 Rora，“你”是用户。保留清晰时间顺序、因果、事实纠正、约定、未完成事项和有辨识度的互动细节。
+摘要保持足够细节密度，总长度不超过 600 字。只输出连续的小摘要正文。
+
+待整理对话：
+---
+{conversation_text}
+---"""
+
     try:
         headers = {
             "Authorization": f"Bearer {get_summary_api_key()}",
@@ -2084,7 +2144,7 @@ def _apply_breakpoint(msg: dict) -> bool:
     return False
 
 
-async def build_continuity_context_text() -> str:
+async def build_continuity_context_text(summary_selection: dict | None = None) -> str:
     if not CONTINUITY_CONTEXT_ENABLED:
         return ""
     try:
@@ -2093,6 +2153,7 @@ async def build_continuity_context_text() -> str:
             max_chars=CONTINUITY_MAX_CHARS,
             include_topics=CONTINUITY_INCLUDE_TOPICS,
             include_todos=CONTINUITY_INCLUDE_TODOS,
+            summary_selection=summary_selection,
         )
     except Exception as exc:
         print(f"[continuity-context] skipped {type(exc).__name__}", flush=True)
@@ -2360,13 +2421,6 @@ async def build_partitioned_messages(
             rotation_count = 0
         if committed and not rotation_failed:
             await _record_summary_success_safe(session_id)
-            if DIARY_AUTO_SYNC_SUMMARY_ENABLED:
-                try:
-                    await import_explicit_summary_sections(
-                        session_id, summary_parts, generator_model=CACHE_SUMMARY_MODEL,
-                    )
-                except Exception as diary_error:
-                    print(f"[diary-sync] skipped {type(diary_error).__name__}", flush=True)
         summary_total = sum(len(p) for p in summary_parts)
         print(f"🔄 轮转完成(共{rotation_count}次): 摘要{len(summary_parts)}段/{summary_total}字, A区{len(a_msgs)}条, B区{len(b_msgs)}条")
         if cache_diag is not None:
@@ -2380,6 +2434,25 @@ async def build_partitioned_messages(
         cache_diag["a_start_round"] = a_start_round
         cache_diag["rotation_count"] = rotation_count
     
+    # Runtime-only selection never rewrites summary_parts/cursor/checkpoint.
+    # On any database/schema failure, preserve the established cache behavior.
+    try:
+        summary_selection = await build_runtime_summary_selection(
+            session_id, summary_parts, CONTINUITY_RECENT_DAYS)
+    except Exception as selection_error:
+        summary_selection = {
+            "parts": list(summary_parts), "fallback": True,
+            "fallback_reason": f"selection_error_{type(selection_error).__name__}",
+            "selected": [{"kind": "legacy_summary_prefix", "chars": len(str(part))}
+                         for part in summary_parts],
+            "legacy_prefix_count": len(summary_parts), "traceable_suffix_count": 0,
+            "finalized_daily_summary_count": 0, "active_summary_chunk_count": 0,
+            "omitted": [{"kind": "daily_summary", "reason": "selection_error"}],
+        }
+    runtime_summary_parts = summary_selection["parts"]
+    if cache_diag is not None:
+        cache_diag["runtime_summary_selection"] = summary_selection
+
     # 拼装messages
     result = []
     if base_prompt:
@@ -2389,11 +2462,11 @@ async def build_partitioned_messages(
         })
     
     # 摘要区（多block，尾部追加模式）
-    if summary_parts:
+    if runtime_summary_parts:
         blocks = [{"type": "text", "text": "[以下是之前对话的摘要，帮助你回忆上下文]"}]
-        for i, part in enumerate(summary_parts):
+        for i, part in enumerate(runtime_summary_parts):
             item = {"type": "text", "text": part}
-            if i == len(summary_parts) - 1:
+            if i == len(runtime_summary_parts) - 1:
                 item["cache_control"] = {"type": "ephemeral"}
             blocks.append(item)
         result.append({"role": "user", "content": blocks})
@@ -2436,7 +2509,7 @@ async def build_partitioned_messages(
     
     if current_user_msg:
         parts = [build_time_injection()]
-        continuity_text = await build_continuity_context_text() if user_message else ""
+        continuity_text = await build_continuity_context_text(summary_selection) if user_message else ""
         if continuity_text:
             parts.append(continuity_text)
         io_text = await build_io_context_text(session_id) if user_message else ""
@@ -5111,8 +5184,8 @@ async def process_memories_background(session_id: str, user_msg: str, assistant_
 
 @app.post("/api/push/trigger")
 async def api_push_trigger(request: Request):
-    if not PUSH_TRIGGER_ENABLED:
-        return JSONResponse(status_code=503, content={"error": "push_trigger_disabled"})
+    if not LEGACY_PUSH_PRODUCT_APPROVED or not PUSH_TRIGGER_ENABLED:
+        return JSONResponse(status_code=503, content={"error": "legacy_push_paused"})
     """外部cron触发主动推送：独立密钥保护，不复用GATEWAY_SECRET"""
     no_store_headers = {"Cache-Control": "no-store"}
     session_id = ""
@@ -7183,9 +7256,6 @@ async def _continuity_auto_tick():
     sid=get_active_session_id()
     if not sid:
         return {"status":"no_session"}
-    # Only when the explicitly persisted automation switch is enabled: enqueue
-    # yesterday once, without generating content or advancing any checkpoint.
-    await ensure_previous_day_diary_task(sid, MEMORY_MODEL)
     pool=await get_pool()
     async with pool.acquire() as conn:
         latest=await conn.fetchrow(
@@ -7269,6 +7339,63 @@ async def _continuity_auto_tick():
                 usage_type="continuity_organizer")
         except Exception: pass
     return {"status":"ok","messages":len(messages),"last_id":last_id,"topics":applied_topics,"todos":applied_todos}
+
+
+def _scheduled_time_reached(value: str, now: datetime | None = None) -> bool:
+    now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+    try:
+        hour, minute = (int(part) for part in str(value).split(":", 1))
+        return (now.hour, now.minute) >= (hour, minute) and 0 <= hour <= 23 and 0 <= minute <= 59
+    except (TypeError, ValueError):
+        return False
+
+
+async def _product_organizer_auto_tick(now: datetime | None = None):
+    """Independently enqueue daily-summary and diary work; never run the model."""
+    now = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+    sid = get_active_session_id()
+    result = {"daily_summary": "disabled", "diary": "disabled"}
+    if not sid:
+        result = {"daily_summary": "no_session", "diary": "no_session"}
+        _product_automation_last.update(result)
+        return result
+    if DAILY_SUMMARY_AUTO_ENABLED and _scheduled_time_reached(DAILY_SUMMARY_AUTO_TIME, now):
+        item = await ensure_previous_day_daily_summary_task(sid, DAILY_SUMMARY_MODEL or CACHE_SUMMARY_MODEL)
+        result["daily_summary"] = "queued_or_existing" if item else "no_source_messages"
+    if DIARY_AUTO_ENABLED:
+        mode = DIARY_AUTO_MODE if DIARY_AUTO_MODE in {"next_day", "same_day"} else "next_day"
+        if mode == "next_day" and _scheduled_time_reached(DIARY_AUTO_TIME, now):
+            item = await ensure_previous_day_diary_task(sid, DIARY_MODEL or MEMORY_MODEL)
+            result["diary"] = "queued_or_existing" if item else "no_source_messages"
+        elif mode == "same_day":
+            pool = await get_pool()
+            async with pool.acquire() as conn:
+                latest = await conn.fetchval(
+                    "SELECT MAX(created_at) FROM conversations WHERE session_id=$1", sid)
+            if latest:
+                if latest.tzinfo is None:
+                    latest = latest.replace(tzinfo=timezone.utc)
+                silence = (datetime.now(timezone.utc) - latest.astimezone(timezone.utc)).total_seconds() / 60
+                if silence >= DIARY_AUTO_SILENCE_MINUTES:
+                    item = await ensure_day_organizer_task(
+                        "diary", sid, now.date(), DIARY_MODEL or MEMORY_MODEL, "same_day")
+                    result["diary"] = "queued_or_existing" if item else "no_source_messages"
+                else:
+                    result["diary"] = "not_silent"
+    _product_automation_last.update(result)
+    return result
+
+
+async def _product_organizer_auto_loop():
+    while True:
+        try:
+            if DAILY_SUMMARY_AUTO_ENABLED or DIARY_AUTO_ENABLED:
+                await _product_organizer_auto_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            print(f"[product-organizer-auto] {type(exc).__name__}", flush=True)
+        await asyncio.sleep(60)
 
 async def _continuity_auto_loop():
     while True:
@@ -8699,6 +8826,20 @@ def _parse_bool(val, fallback=False) -> bool:
     return str(val).lower() in ("true", "1", "yes")
 
 
+def _normalize_hhmm(value) -> str:
+    text = str(value or "").strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", text):
+        raise ValueError("time_must_be_HH_MM")
+    return text
+
+
+def _normalize_diary_mode(value) -> str:
+    text = str(value or "").strip()
+    if text not in {"next_day", "same_day"}:
+        raise ValueError("diary_mode_must_be_next_day_or_same_day")
+    return text
+
+
 def _product_prompt_text(template: str) -> str:
     return template.replace("{{char}}", "林星遥").replace("{{user}}", "Sasa")
 
@@ -8767,10 +8908,11 @@ async def _product_candidate_messages(body: dict) -> tuple[str, list[dict], list
     return session_id, [dict(row) for row in rows], []
 
 
-async def _call_product_model(prompt: str, *, use_summary: bool = False) -> tuple[str, dict]:
+async def _call_product_model(prompt: str, *, use_summary: bool = False,
+                              model_override: str = "") -> tuple[str, dict]:
     api_url = _summary_api_url() if use_summary else MEMORY_API_BASE_URL
     api_key = _summary_api_key() if use_summary else MEMORY_API_KEY
-    model = CACHE_SUMMARY_MODEL if use_summary else MEMORY_MODEL
+    model = str(model_override or (CACHE_SUMMARY_MODEL if use_summary else MEMORY_MODEL)).strip()
     if not api_url or not api_key or not model:
         raise HTTPException(status_code=503, detail="product_model_config_missing")
     body = {"model": model, "messages": [{"role": "user", "content": prompt}],
@@ -8873,7 +9015,9 @@ async def api_product_generate_daily_summary(request: Request):
               "\n\n小摘要索引：\n" + chunk_text +
               f"\n\n已核实原文复核片段（{len(precision_messages)}/{len(messages)} 条；完整来源 ID 仍由程序保存）：\n" +
               _product_transcript(precision_messages))
-    text, meta = await _call_product_model(prompt, use_summary=True)
+    text, meta = await _call_product_model(
+        prompt, use_summary=True,
+        model_override=str(body.get("generator_model") or DAILY_SUMMARY_MODEL or CACHE_SUMMARY_MODEL))
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     title = lines[0].lstrip("# ")[:180] if lines else "当日摘要"
     content = "\n".join(lines[1:]).strip() if len(lines) > 1 else text
@@ -8928,7 +9072,8 @@ async def api_product_diary_generate(request: Request):
         prompt = (_product_prompt_text(template) + "\n\n日期：" + target_date +
                   f"\n来源范围：{segment['start_time']}–{segment['end_time']}，{segment['message_count']} 条消息" +
                   "\n\n原始对话：\n" + _product_transcript(messages))
-        content, meta = await _call_product_model(prompt)
+        content, meta = await _call_product_model(
+            prompt, model_override=str(body.get("generator_model") or DIARY_MODEL or MEMORY_MODEL))
         item = await create_diary_entry({
             "source_session_id": sid, "date_start": target_date, "date_end": target_date,
             "content": content, "source_message_ids": segment["source_message_ids"],
@@ -8952,7 +9097,7 @@ async def api_product_create_organizer_task(request: Request):
             str(body.get("task_kind") or "diary"),
             str(body.get("source_session_id") or get_active_session_id()),
             body.get("target_date"), str(body.get("generator_model") or MEMORY_MODEL),
-            int(body.get("gap_minutes") or 90),
+            int(body.get("gap_minutes") or 90), str(body.get("mode") or ""),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -8995,11 +9140,14 @@ async def api_product_run_organizer_task(task_id: int):
             created = []
             for segment in task.get("segments") or []:
                 messages = await verified_messages(task["source_session_id"], segment["source_message_ids"])
-                prompt = (_product_prompt_text(DIARY_PROMPT_NEXT_DAY) +
+                template = (DIARY_PROMPT_SAME_DAY if task.get("organizer_mode") == "same_day"
+                            else DIARY_PROMPT_NEXT_DAY)
+                prompt = (_product_prompt_text(template) +
                     "\n\n日期：" + str(task["target_date"]) +
                     f"\n来源范围：{segment['start_time']}–{segment['end_time']}，{segment['message_count']} 条消息" +
                     "\n\n原始对话：\n" + _product_transcript(messages))
-                content, meta = await _call_product_model(prompt)
+                content, meta = await _call_product_model(
+                    prompt, model_override=task.get("generator_model") or DIARY_MODEL or MEMORY_MODEL)
                 created.append(await create_diary_entry({
                     "source_session_id": task["source_session_id"],
                     "date_start": task["target_date"], "date_end": task["target_date"],
@@ -9011,7 +9159,8 @@ async def api_product_run_organizer_task(task_id: int):
             class _TaskRequest:
                 async def json(self):
                     return {"source_session_id": task["source_session_id"],
-                            "summary_date": str(task["target_date"])}
+                            "summary_date": str(task["target_date"]),
+                            "generator_model": task.get("generator_model") or ""}
             result = await api_product_generate_daily_summary(_TaskRequest())
         else:
             messages = await verified_messages(task["source_session_id"], task["source_message_ids"])
@@ -9295,9 +9444,18 @@ async def api_continuity_organize_now():
 
 @app.get("/api/continuity/context-preview")
 async def api_continuity_context_preview():
+    sid=get_active_session_id()
+    state=await get_session_cache_state(sid) if sid else {"summary_parts":[]}
+    try:
+        selection=await build_runtime_summary_selection(
+            sid,state.get("summary_parts") or [],CONTINUITY_RECENT_DAYS) if sid else {"parts":[],"selected":[]}
+    except Exception as exc:
+        selection={"parts":state.get("summary_parts") or [],"selected":[],"fallback":True,
+                   "fallback_reason":f"selection_error_{type(exc).__name__}"}
     preview=await build_continuity_context_diagnostics(
         recent_days=CONTINUITY_RECENT_DAYS,max_chars=CONTINUITY_MAX_CHARS,
-        include_topics=CONTINUITY_INCLUDE_TOPICS,include_todos=CONTINUITY_INCLUDE_TODOS)
+        include_topics=CONTINUITY_INCLUDE_TOPICS,include_todos=CONTINUITY_INCLUDE_TODOS,
+        summary_selection=selection)
     return {"enabled":CONTINUITY_CONTEXT_ENABLED,**preview}
 
 @app.post("/api/continuity/summary-import/preview")
@@ -9510,6 +9668,16 @@ async def get_settings():
             "CONTINUITY_INCLUDE_TOPICS": _parse_bool(db.get("CONTINUITY_INCLUDE_TOPICS"), CONTINUITY_INCLUDE_TOPICS),
             "CONTINUITY_INCLUDE_TODOS": _parse_bool(db.get("CONTINUITY_INCLUDE_TODOS"), CONTINUITY_INCLUDE_TODOS),
             "DIARY_AUTO_SYNC_SUMMARY_ENABLED": _parse_bool(db.get("DIARY_AUTO_SYNC_SUMMARY_ENABLED"), DIARY_AUTO_SYNC_SUMMARY_ENABLED),
+            "DAILY_SUMMARY_AUTO_ENABLED": _parse_bool(db.get("DAILY_SUMMARY_AUTO_ENABLED"), DAILY_SUMMARY_AUTO_ENABLED),
+            "DAILY_SUMMARY_AUTO_TIME": db.get("DAILY_SUMMARY_AUTO_TIME") or DAILY_SUMMARY_AUTO_TIME,
+            "DAILY_SUMMARY_MODEL": db.get("DAILY_SUMMARY_MODEL") or DAILY_SUMMARY_MODEL or CACHE_SUMMARY_MODEL,
+            "DIARY_AUTO_ENABLED": _parse_bool(db.get("DIARY_AUTO_ENABLED"), DIARY_AUTO_ENABLED),
+            "DIARY_AUTO_MODE": db.get("DIARY_AUTO_MODE") or DIARY_AUTO_MODE,
+            "DIARY_AUTO_TIME": db.get("DIARY_AUTO_TIME") or DIARY_AUTO_TIME,
+            "DIARY_AUTO_SILENCE_MINUTES": int(db.get("DIARY_AUTO_SILENCE_MINUTES") or DIARY_AUTO_SILENCE_MINUTES),
+            "DIARY_MODEL": db.get("DIARY_MODEL") or DIARY_MODEL or MEMORY_MODEL,
+            "DAILY_SUMMARY_AUTO_LAST_RESULT": _product_automation_last.get("daily_summary", "not_run"),
+            "DIARY_AUTO_LAST_RESULT": _product_automation_last.get("diary", "not_run"),
             "CONTINUITY_AUTO_ORGANIZE_ENABLED": _parse_bool(db.get("CONTINUITY_AUTO_ORGANIZE_ENABLED"), CONTINUITY_AUTO_ORGANIZE_ENABLED),
             "CONTINUITY_AUTO_POLL_MINUTES": max(30, min(int(db.get("CONTINUITY_AUTO_POLL_MINUTES") or CONTINUITY_AUTO_POLL_MINUTES), 10080)),
             "CONTINUITY_AUTO_SILENCE_MINUTES": int(db.get("CONTINUITY_AUTO_SILENCE_MINUTES") or CONTINUITY_AUTO_SILENCE_MINUTES),
@@ -9651,6 +9819,14 @@ async def save_settings(request: Request):
             "CONTINUITY_INCLUDE_TOPICS": lambda v: _parse_bool(v),
             "CONTINUITY_INCLUDE_TODOS": lambda v: _parse_bool(v),
             "DIARY_AUTO_SYNC_SUMMARY_ENABLED": lambda v: _parse_bool(v),
+            "DAILY_SUMMARY_AUTO_ENABLED": lambda v: _parse_bool(v),
+            "DAILY_SUMMARY_AUTO_TIME": lambda v: _normalize_hhmm(v),
+            "DAILY_SUMMARY_MODEL": str,
+            "DIARY_AUTO_ENABLED": lambda v: _parse_bool(v),
+            "DIARY_AUTO_MODE": lambda v: _normalize_diary_mode(v),
+            "DIARY_AUTO_TIME": lambda v: _normalize_hhmm(v),
+            "DIARY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),
+            "DIARY_MODEL": str,
             "CONTINUITY_AUTO_ORGANIZE_ENABLED": lambda v: _parse_bool(v),
             "CONTINUITY_AUTO_POLL_MINUTES": lambda v: max(30, min(int(v), 10080)),
             "CONTINUITY_AUTO_SILENCE_MINUTES": lambda v: max(10, min(int(v), 1440)),

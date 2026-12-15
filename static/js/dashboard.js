@@ -4159,8 +4159,12 @@ function openContinuityCreateMenu() {
     document.getElementById('topicTitle')?.focus();
 }
 function closeContinuityCreateMenu(){ const modal=document.getElementById('continuityCreateModal'); if(modal) modal.style.display='none'; }
-function updateCandidateSourceFields(){const diary=document.getElementById('candidateSourceKind')?.value==='diary';const query=document.getElementById('candidateQuery'),diaryId=document.getElementById('candidateDiaryId');if(query)query.disabled=diary;if(diaryId)diaryId.disabled=!diary;}
-function openTopicCandidatesFromDiary(id){openContinuityCreateMenu();const kind=document.getElementById('candidateSourceKind');if(kind)kind.value='diary';const input=document.getElementById('candidateDiaryId');if(input)input.value=String(id);updateCandidateSourceFields();}
+function _diaryChoiceLabel(item){const preview=String(item.content||'').replace(/\s+/g,' ').slice(0,46);const range=(item.source_start_at&&item.source_end_at)?String(item.source_start_at).slice(11,16)+'–'+String(item.source_end_at).slice(11,16):'';return [item.date_start,range,Number((item.source_message_ids||[]).length)+' 条',preview].filter(Boolean).join(' · ');}
+let _candidateDiaryChoices=[];
+async function loadCandidateDiaryChoices(selectedId='') {const select=document.getElementById('candidateDiaryId');if(!select)return;try{const data=await continuityJson('/api/continuity/diary?limit=300&status=active');_candidateDiaryChoices=data.items||[];filterCandidateDiaryChoices(selectedId);}catch(e){select.innerHTML='<option value="">日记加载失败</option>';}}
+function filterCandidateDiaryChoices(selectedId=''){const select=document.getElementById('candidateDiaryId');if(!select)return;const query=String(document.getElementById('candidateDiarySearch')?.value||'').trim().toLowerCase();const current=selectedId||select.value;const items=_candidateDiaryChoices.filter(item=>!query||_diaryChoiceLabel(item).toLowerCase().includes(query));select.innerHTML='<option value="">请选择日记</option>'+items.map(item=>'<option value="'+Number(item.id)+'">'+continuityEscape(_diaryChoiceLabel(item))+'</option>').join('');if(current&&items.some(item=>String(item.id)===String(current)))select.value=String(current);}
+function updateCandidateSourceFields(){const diary=document.getElementById('candidateSourceKind')?.value==='diary';const query=document.getElementById('candidateQuery'),diaryId=document.getElementById('candidateDiaryId'),search=document.getElementById('candidateDiarySearch');if(query)query.disabled=diary;if(diaryId)diaryId.disabled=!diary;if(search)search.disabled=!diary;if(diary)loadCandidateDiaryChoices(diaryId?.value||'');}
+function openTopicCandidatesFromDiary(id){openContinuityCreateMenu();const kind=document.getElementById('candidateSourceKind');if(kind)kind.value='diary';updateCandidateSourceFields();loadCandidateDiaryChoices(id);}
 let _topicTodoCandidatePayload=null;
 async function previewTopicTodoCandidates() {
     const output=document.getElementById('candidatePreview'); if(!output) return;
@@ -4191,7 +4195,7 @@ function _applyContinuitySettingsState(settings) {
     }
     const sync=document.getElementById('summaryAutoSyncStatus');
     const org=document.getElementById('summaryOrganizerStatus');
-    if(sync) sync.textContent=s.DIARY_AUTO_SYNC_SUMMARY_ENABLED===false?'摘要日历自动写入：关闭':'摘要日历自动写入：开启';
+    if(sync) sync.textContent=s.DAILY_SUMMARY_AUTO_ENABLED?'每日正式摘要：已开启':'每日正式摘要：手工';
     if(org) org.textContent=s.CONTINUITY_AUTO_ORGANIZE_ENABLED===false?'话题池 / 待办整理：关闭':'话题池 / 待办每日整理：开启';
 }
 
@@ -4339,12 +4343,14 @@ async function previewDiaryDay(ymd) {
     try {
         const data=await continuityJson('/api/product/diary/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:ymd})});
         if(!data.message_count) { if(el) el.innerHTML='<div class="summary-empty">这一天没有可核实的聊天来源。</div>'; return; }
-        if(el) el.innerHTML='<div class="organize-preview"><b>'+Number(data.message_count)+' 条来源消息 · '+Number(data.segment_count)+' 个自然连续对话段</b>'+(data.segments||[]).map(segment=>'<label><input type="checkbox" name="diarySegment" value="'+Number(segment.segment)+'" checked> '+continuityEscape(segment.start_time+'–'+segment.end_time)+' · '+Number(segment.message_count)+' 条</label>').join('')+'<div class="memory-actions"><button class="btn btn-primary" onclick="generateDiaryDay(\''+ymd+'\')">按所选对话段整理日记</button><button class="btn btn-neutral" onclick="addOrganizerDate(\''+ymd+'\',\'diary\')">加入整理进度</button></div></div>';
+        const mode=ymd===_beijingTodayYmd()?'same_day':'next_day';
+        if(el) el.innerHTML='<div class="organize-preview"><b>'+Number(data.message_count)+' 条来源消息 · '+Number(data.segment_count)+' 个自然连续对话段</b><label>整理模式 <select id="diaryGenerateMode" class="input"><option value="same_day" '+(mode==='same_day'?'selected':'')+'>当天陆续</option><option value="next_day" '+(mode==='next_day'?'selected':'')+'>次日整理</option></select></label>'+(data.segments||[]).map(segment=>'<label><input type="checkbox" name="diarySegment" value="'+Number(segment.segment)+'" checked> '+continuityEscape(segment.start_time+'–'+segment.end_time)+' · '+Number(segment.message_count)+' 条</label>').join('')+'<div class="memory-actions"><button class="btn btn-primary" onclick="generateDiaryDay(\''+ymd+'\')">按所选对话段整理日记</button><button class="btn btn-neutral" onclick="addOrganizerDate(\''+ymd+'\',\'diary\')">加入整理进度</button></div></div>';
     } catch(e) { if(el) el.innerHTML='<div class="error-state">'+continuityEscape(e.message)+'</div>'; }
 }
 async function generateDiaryDay(ymd) {
     const segments=[...document.querySelectorAll('input[name="diarySegment"]:checked')].map(node=>Number(node.value));
-    const data=await continuityJson('/api/product/diary/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:ymd,segments,mode:'next_day'})});
+    const mode=document.getElementById('diaryGenerateMode')?.value||(ymd===_beijingTodayYmd()?'same_day':'next_day');
+    const data=await continuityJson('/api/product/diary/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:ymd,segments,mode})});
     _continuityDiaryItems=[..._continuityDiaryItems,...(data.items||[])]; renderContinuityCalendar(); renderContinuitySelectedDay();
 }
 async function generateDailySummary(ymd) {
@@ -4372,7 +4378,8 @@ async function addOrganizerDate(forcedDate='',forcedKind='') {
     const targetDate=forcedDate||document.getElementById('organizerDate')?.value;
     const taskKind=forcedKind||document.getElementById('organizerKind')?.value||'diary';
     if(!targetDate){ alert('请先选择日期。'); return; }
-    await continuityJson('/api/product/organizer-tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:targetDate,task_kind:taskKind})});
+    const mode=taskKind==='diary'?(targetDate===_beijingTodayYmd()?'same_day':'next_day'):'';
+    await continuityJson('/api/product/organizer-tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_date:targetDate,task_kind:taskKind,mode})});
     document.getElementById('organizerProgressPanel')?.setAttribute('open',''); await loadOrganizerTasks();
 }
 function startOrganizerDrag(event,id){_organizerDraggedId=Number(id);event.dataTransfer.effectAllowed='move';event.currentTarget.classList.add('dragging');}
@@ -4589,13 +4596,15 @@ async function runContinuityOrganizerNow() {
 
 async function previewContinuityContext() {
     const data=await continuityJson('/api/continuity/context-preview');
-    const omitted=(data.omitted||[]).map(x=>x.kind+' #'+x.id+'：'+(x.reason==='character_budget'?'超过字符预算':'未启用')).join('\n');
+    const reasonLabel={character_budget:'超过字符预算',not_injected_by_product_design:'产品设计不自动注入',replaced_by_daily_summary:'已由正式每日摘要替代',outside_recent_window:'超出最近天数窗口',strict_suffix_mismatch:'严格尾部校验失败，已安全回退',no_tracked_chunks:'无可追溯小摘要'};
+    const omitted=(data.omitted||[]).map(x=>x.kind+(x.id?' #'+x.id:'')+'：'+(reasonLabel[x.reason]||x.reason||'未带入')).join('\n');
     document.getElementById('continuityPreview').textContent=
         '当前注入开关：'+(data.enabled?'开启':'关闭')+
         '\n北京时间范围：'+(data.window_start||'未读取')+' 至 '+(data.window_end||'')+
         '\n实际带入日期：'+((data.included_dates||[]).join('、')||'无')+
-        '\n字符 / Token 估算：'+data.chars+' 字 / 约 '+data.estimated_tokens+' tokens'+
-        '\n候选：摘要 '+(data.candidate_counts?.summary||0)+'，话题 '+(data.candidate_counts?.topic||0)+'，待办 '+(data.candidate_counts?.todo||0)+
+        '\n字符 / Token 估算：'+(data.total_context_chars??data.chars)+' 字 / 约 '+data.estimated_tokens+' tokens'+
+        '\n实际摘要来源：legacy '+(data.candidate_counts?.legacy_summary_prefix||0)+'，每日正式摘要 '+(data.candidate_counts?.daily_summary||0)+'，未收口小摘要 '+(data.candidate_counts?.summary_chunk||0)+
+        '\n持续资料：话题 '+(data.candidate_counts?.topic||0)+'，待办 '+(data.candidate_counts?.todo||0)+'，日记默认不注入'+
         (omitted?'\n\n未带入及原因：\n'+omitted:'')+'\n\n实际上下文：\n'+(data.text||'[空]');
 }
 
@@ -4634,9 +4643,8 @@ const _SETTINGS_GROUP_LABELS = {
 const _SETTINGS_MODULE_DESCRIPTIONS = {
     '重要经历卡': '控制自动生成的检查时间与静默窗口。',
     '重要经历回想': '控制经历卡是否召回以及最少间隔轮数。',
-    'Rora 主动消息': '控制主动消息的每日上限与出现节奏。',
     '摘要异常提醒': '控制摘要连续失败后何时提醒。',
-    '连续摘要：Rora 平时自动读什么': '控制最近摘要、话题与待办的读取和整理。',
+    'Rora 自动读取': '分开控制正式每日摘要、日记、话题与待办。',
     '生活感知（IO）': '分开控制外部状态的接收与聊天注入。',
     '召回字符预算': '调整普通记忆与经历卡的共享上下文预算。',
     '向量搜索': '配置向量检索接口、模型与维度。',
@@ -4660,7 +4668,6 @@ function _settingsOnOff(id) {
 function _settingsModuleState(card) {
     if (card.querySelector('#set-EXPERIENCE_CARD_AUTO_GENERATE')) return _settingsOnOff('set-EXPERIENCE_CARD_AUTO_GENERATE') + ' · ' + _settingsValue('set-EXPERIENCE_CARD_AUTO_POLL_MINUTES') + '检查';
     if (card.querySelector('#set-EXPERIENCE_RECALL_ENABLED')) return _settingsOnOff('set-EXPERIENCE_RECALL_ENABLED') + ' · 成功召回至少间隔 ' + (_settingsValue('set-EXPERIENCE_RECALL_EVERY_ROUNDS') || '—') + ' 轮';
-    if (card.querySelector('#set-PUSH_TRIGGER_ENABLED')) return _settingsOnOff('set-PUSH_TRIGGER_ENABLED') + ' · 每日最多 ' + (_settingsValue('set-PUSH_MAX_PER_DAY') || '—') + ' 次';
     if (card.querySelector('#set-SUMMARY_ALERTS_ENABLED')) return _settingsOnOff('set-SUMMARY_ALERTS_ENABLED') + ' · 连续失败 ' + (_settingsValue('set-SUMMARY_ALERT_AFTER_FAILURES') || '—') + ' 次后提醒';
     if (card.querySelector('#set-CONTINUITY_CONTEXT_ENABLED')) return _settingsOnOff('set-CONTINUITY_CONTEXT_ENABLED') + ' · 最近 ' + (_settingsValue('set-CONTINUITY_RECENT_DAYS') || '0') + ' 天';
     if (card.querySelector('#set-IO_CONTEXT_INGEST_ENABLED')) return _settingsOnOff('set-IO_CONTEXT_INGEST_ENABLED') + ' · ' + (_settingsValue('set-IO_CONTEXT_INGEST_INTERVAL_SECONDS') || '由设备决定');
@@ -4762,10 +4769,10 @@ function switchSettingsGroup(group) {
 const _SETTINGS_FIELDS = {
     str: ['API_BASE_URL', 'API_KEY', 'DEFAULT_MODEL', 'MEMORY_API_BASE_URL', 'MEMORY_API_KEY', 'MEMORY_MODEL', 'MEMORY_API_THINKING', 'MEMORY_RERANK_MODEL', 'MEMORY_QUERY_ALIASES_JSON',
           'CACHE_SUMMARY_MODEL', 'SUMMARY_API_BASE_URL', 'SUMMARY_API_KEY', 'CACHE_PARTITION_TRIGGER', 'EMBEDDING_API_KEY', 'EMBEDDING_BASE_URL', 'EMBEDDING_MODEL', 'REASONING_EFFORT',
-         'role_display_user', 'role_display_assistant'],
-    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'PUSH_MAX_PER_DAY', 'PUSH_HARD_MINIMUM_MINUTES', 'PUSH_NORMAL_MIN_MINUTES', 'SUMMARY_ALERT_AFTER_FAILURES', 'SUMMARY_ALERT_COOLDOWN_HOURS', 'EXPERIENCE_CARD_AUTO_SILENCE_MINUTES', 'EXPERIENCE_CARD_AUTO_POLL_MINUTES', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'SHARED_RECALL_MAX_CHARS', 'SHARED_RECALL_CARD_MAX_CHARS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS', 'IO_CONTEXT_CHAT_EVERY_ROUNDS', 'IO_CONTEXT_CHAT_MAX_CHARS', 'CONTINUITY_RECENT_DAYS', 'CONTINUITY_MAX_CHARS', 'CONTINUITY_AUTO_POLL_MINUTES', 'CONTINUITY_AUTO_SILENCE_MINUTES'],
+         'role_display_user', 'role_display_assistant', 'DAILY_SUMMARY_AUTO_TIME', 'DAILY_SUMMARY_MODEL', 'DIARY_AUTO_MODE', 'DIARY_AUTO_TIME', 'DIARY_MODEL'],
+    int: ['MAX_MEMORIES_INJECT', 'MEMORY_EXTRACT_INTERVAL', 'PUSH_MAX_PER_DAY', 'PUSH_HARD_MINIMUM_MINUTES', 'PUSH_NORMAL_MIN_MINUTES', 'SUMMARY_ALERT_AFTER_FAILURES', 'SUMMARY_ALERT_COOLDOWN_HOURS', 'EXPERIENCE_CARD_AUTO_SILENCE_MINUTES', 'EXPERIENCE_CARD_AUTO_POLL_MINUTES', 'EXPERIENCE_RECALL_EVERY_ROUNDS', 'SHARED_RECALL_MAX_CHARS', 'SHARED_RECALL_CARD_MAX_CHARS', 'CACHE_PARTITION_X', 'CACHE_PARTITION_WINDOW', 'CACHE_SUMMARY_BUDGET_CHARS', 'SUMMARY_KEEP_RECENT', 'EMBEDDING_DIM', 'IO_CONTEXT_INGEST_INTERVAL_SECONDS', 'IO_CONTEXT_CHAT_EVERY_ROUNDS', 'IO_CONTEXT_CHAT_MAX_CHARS', 'CONTINUITY_RECENT_DAYS', 'CONTINUITY_MAX_CHARS', 'CONTINUITY_AUTO_POLL_MINUTES', 'CONTINUITY_AUTO_SILENCE_MINUTES', 'DIARY_AUTO_SILENCE_MINUTES'],
     float: ['MIN_SCORE_THRESHOLD'],
-    bool: ['MEMORY_ENABLED', 'MEMORY_EXTRACT_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'SHARED_RECALL_BUDGET_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'PUSH_TRIGGER_ENABLED', 'SUMMARY_ALERTS_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'CONTINUITY_CONTEXT_ENABLED', 'CONTINUITY_INCLUDE_TOPICS', 'CONTINUITY_INCLUDE_TODOS', 'DIARY_AUTO_SYNC_SUMMARY_ENABLED', 'CONTINUITY_AUTO_ORGANIZE_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
+    bool: ['MEMORY_ENABLED', 'MEMORY_EXTRACT_ENABLED', 'MEMORY_PINNED_ENABLED', 'MEMORY_RERANK_ENABLED', 'MEMORY_DEDUP_ENABLED', 'MCP_READONLY_ENABLED', 'EXPERIENCE_CARD_AUTO_GENERATE', 'EXPERIENCE_RECALL_ENABLED', 'SHARED_RECALL_BUDGET_ENABLED', 'CACHE_PARTITION_ENABLED', 'CLIENT_BASE_SYSTEM_PASSTHROUGH', 'CLIENT_WORLDBOOK_PASSTHROUGH', 'CLIENT_ARU_COMPONENTS_PASSTHROUGH', 'CLIENT_SYSTEM_CAPTURE', 'OUTBOUND_DIAGNOSTIC_CAPTURE', 'CHAT_API_ENABLED', 'SUMMARY_ALERTS_ENABLED', 'HEALTH_PUSH_ENABLED', 'STATUS_PUSH_ENABLED', 'IO_CONTEXT_INGEST_ENABLED', 'IO_CONTEXT_CHAT_ENABLED', 'CONTINUITY_CONTEXT_ENABLED', 'CONTINUITY_INCLUDE_TOPICS', 'CONTINUITY_INCLUDE_TODOS', 'CONTINUITY_AUTO_ORGANIZE_ENABLED', 'DAILY_SUMMARY_AUTO_ENABLED', 'DIARY_AUTO_ENABLED', 'SHADOW_MIND_RULES_ENABLED', 'MEMORY_VECTOR_ENABLED', 'FORCE_STREAM'],
     range: ['MEMORY_HW_KEYWORD', 'MEMORY_HW_SEMANTIC', 'MEMORY_HW_IMPORTANCE',
             'MEMORY_HW_RECENCY', 'MEMORY_SEMANTIC_THRESHOLD'],
 };
@@ -4811,6 +4818,10 @@ async function loadSettings() {
         const data = await resp.json();
         if (data.error) { showSettingsMsg('error', '加载失败: ' + data.error); return; }
         const s = data.settings;
+        const dailyLast=document.getElementById('dailySummaryAutoLastResult');
+        const diaryLast=document.getElementById('diaryAutoLastResult');
+        if(dailyLast) dailyLast.textContent=s.DAILY_SUMMARY_AUTO_LAST_RESULT||'尚未运行';
+        if(diaryLast) diaryLast.textContent=s.DIARY_AUTO_LAST_RESULT||'尚未运行';
 
         // 字符串字段
         _SETTINGS_FIELDS.str.forEach(k => {

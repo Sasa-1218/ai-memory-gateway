@@ -452,7 +452,7 @@
                     <div class="modal-content source-viewer" role="dialog" aria-modal="true" aria-labelledby="continuityCreateTitle">
                         <div class="source-viewer-head"><div><h3 id="continuityCreateTitle">新建话题 / 待办</h3><div class="form-hint">可以人工创建，也可以先从历史聊天或某篇日记预览候选。</div></div><button class="btn btn-neutral" onclick="closeContinuityCreateMenu()">关闭</button></div>
                         <details open><summary>人工创建</summary><div class="candidate-form-grid"><input id="topicTitle" class="input" placeholder="信息卡标题"><input id="topicState" class="input" placeholder="当前状态"><input id="topicNext" class="input" placeholder="下一步，用 ｜ 分隔"><button class="btn btn-primary" onclick="createTopicCard()">新建信息卡</button><input id="todoTitle" class="input" placeholder="待办标题"><input id="todoDetails" class="input" placeholder="待办详情"><select id="todoStatus" class="input"><option value="pending">待完成</option><option value="needs_confirmation">待确认</option></select><button class="btn btn-primary" onclick="createTodoItem()">新建待办</button></div></details>
-                        <details><summary>从真实来源整理候选</summary><div class="candidate-form-grid"><select id="candidateSourceKind" class="input" onchange="updateCandidateSourceFields()"><option value="history">历史聊天关键词</option><option value="diary">某篇日记</option></select><input id="candidateQuery" class="input" placeholder="历史关键词"><input id="candidateDiaryId" type="number" class="input" placeholder="日记 ID"><input id="candidateStart" type="date" class="input"><input id="candidateEnd" type="date" class="input"><button class="btn btn-info" onclick="previewTopicTodoCandidates()">先展示命中来源与候选</button></div><div id="candidatePreview" class="candidate-preview"></div></details>
+                        <details><summary>从真实来源整理候选</summary><div class="candidate-form-grid"><select id="candidateSourceKind" class="input" onchange="updateCandidateSourceFields()"><option value="history">历史聊天关键词</option><option value="diary">某篇日记</option></select><input id="candidateQuery" class="input" placeholder="历史关键词"><input id="candidateDiarySearch" class="input" placeholder="搜索日期或正文" oninput="filterCandidateDiaryChoices()" disabled><select id="candidateDiaryId" class="input" disabled><option value="">请选择日记</option></select><input id="candidateStart" type="date" class="input"><input id="candidateEnd" type="date" class="input"><button class="btn btn-info" onclick="previewTopicTodoCandidates()">先展示命中来源与候选</button></div><div id="candidatePreview" class="candidate-preview"></div></details>
                     </div>
                 </div>
                 <div id="continuityEditModal" class="modal" style="display:none;">
@@ -1650,15 +1650,6 @@
                     </div>
                 </div>
 
-                <div class="card settings-card" data-settings-group="chat_models">
-                    <h3 class="settings-group-title">Rora 主动消息</h3>
-                    <p class="section-desc">这里控制 Rora 主动生成消息的节奏；统计对象是保存为 <code>metadata.is_push=true</code> 的主动消息，不等于 Bark 成功通知次数。</p>
-                    <div class="settings-field settings-toggle-row"><div><label>允许主动消息</label><small class="form-hint">关闭后外部主动消息触发会被拦截；数据库和普通聊天不受影响。</small></div><label class="toggle"><input type="checkbox" id="set-PUSH_TRIGGER_ENABLED"><span class="toggle-slider"></span></label></div>
-                    <div class="settings-field"><label>Rora 主动消息每日上限</label><input type="number" id="set-PUSH_MAX_PER_DAY" class="input" min="1" max="20"><small class="form-hint">允许 1–20；当前生产默认仍为 7，本轮不会替你改成 1。</small></div>
-                    <div class="settings-field"><label>两次主动消息最短间隔（分钟）</label><input type="number" id="set-PUSH_HARD_MINIMUM_MINUTES" class="input" min="15" max="1440" step="15"></div>
-                    <div class="settings-field"><label>常规主动频率（分钟）</label><input type="number" id="set-PUSH_NORMAL_MIN_MINUTES" class="input" min="30" max="2880" step="30"><small class="form-hint">实际目标会在此基础上加入稳定随机时间，避免机械地卡点出现；不会短于上面的最短间隔。</small></div>
-                </div>
-
                 <div class="card settings-card" data-settings-group="summary_diary">
                     <h3 class="settings-group-title">摘要异常提醒</h3>
                     <div class="settings-field settings-toggle-row"><div><label>发生摘要异常时提醒</label><small class="form-hint">只影响异常与恢复提醒，不会改变摘要内容或轮转边界。</small></div><label class="toggle"><input type="checkbox" id="set-SUMMARY_ALERTS_ENABLED"><span class="toggle-slider"></span></label></div>
@@ -1667,14 +1658,26 @@
                 </div>
 
                 <div class="card settings-card" data-settings-group="summary_diary">
-                    <h3 class="settings-group-title">连续摘要：Rora 平时自动读什么</h3>
-                    <p class="section-desc">日历只是摘要的日期索引。这里控制最近摘要和持续事项是否自动带给 Rora；关掉读取不会删除旧摘要、日期索引或原始聊天。</p>
-                    <div class="settings-field settings-toggle-row"><div><label>普通聊天时自动带入最近连续摘要</label><small class="form-hint">开启后会按下面的天数和字符上限带入；你这一轮刚说的话优先级永远更高。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_CONTEXT_ENABLED"><span class="toggle-slider"></span></label></div>
-                    <div class="settings-field"><label>每轮自动读取最近几天的摘要</label><input type="number" id="set-CONTINUITY_RECENT_DAYS" class="input" min="0" max="30"></div>
-                    <div class="settings-field"><label>每轮最多给 Rora 多少连续摘要 / 当前进展内容</label><input type="number" id="set-CONTINUITY_MAX_CHARS" class="input" min="0" max="20000" step="100"></div>
+                    <h3 class="settings-group-title">Rora 自动读取</h3>
+                    <p class="section-desc">已完成的日期读取唯一正式每日摘要；当天尚未收口时才继续读取 8 轮小摘要。日记默认不重复注入聊天。</p>
+                    <div class="settings-field settings-toggle-row"><div><label>普通聊天时自动带入连续背景</label><small class="form-hint">原有 legacy 摘要会安全保留；无法严格追溯时不会猜测替换。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_CONTEXT_ENABLED"><span class="toggle-slider"></span></label></div>
+                    <div class="settings-field"><label>最近几天正式每日摘要</label><input type="number" id="set-CONTINUITY_RECENT_DAYS" class="input" min="0" max="30"></div>
+                    <div class="settings-field"><label>连续背景预算（字符）</label><input type="number" id="set-CONTINUITY_MAX_CHARS" class="input" min="0" max="20000" step="100"></div>
                     <div class="settings-field settings-toggle-row"><label>同时带入仍在发展的事情的最新状态</label><label class="toggle"><input type="checkbox" id="set-CONTINUITY_INCLUDE_TOPICS"><span class="toggle-slider"></span></label></div>
                     <div class="settings-field settings-toggle-row"><label>同时带入尚未完成或还需要确认的待办</label><label class="toggle"><input type="checkbox" id="set-CONTINUITY_INCLUDE_TODOS"><span class="toggle-slider"></span></label></div>
-                    <div class="settings-field settings-toggle-row"><div><label>每 8 轮摘要完成后，自动建立日期索引</label><small class="form-hint">只索引摘要里能确定日期的段落；不会新建另一套“日历记忆”，不会改旧摘要，也不会猜原始消息来源。</small></div><label class="toggle"><input type="checkbox" id="set-DIARY_AUTO_SYNC_SUMMARY_ENABLED"><span class="toggle-slider"></span></label></div>
+                    <hr><h4>每日正式摘要</h4>
+                    <div class="settings-field settings-toggle-row"><div><label>自动生成每日摘要</label><small class="form-hint">默认关闭；开启后每天只把昨日加入一次整理队列。</small></div><label class="toggle"><input type="checkbox" id="set-DAILY_SUMMARY_AUTO_ENABLED"><span class="toggle-slider"></span></label></div>
+                    <div class="settings-field"><label>运行时间（北京时间）</label><input type="time" id="set-DAILY_SUMMARY_AUTO_TIME" class="input"></div>
+                    <div class="settings-field"><label>每日摘要模型</label><input type="text" id="set-DAILY_SUMMARY_MODEL" class="input"></div>
+                    <div class="settings-field"><label>最近一次结果</label><small id="dailySummaryAutoLastResult" class="form-hint">尚未运行</small></div>
+                    <hr><h4>日记</h4>
+                    <div class="settings-field settings-toggle-row"><div><label>自动整理日记</label><small class="form-hint">与话题 / 待办自动整理完全独立，默认关闭。</small></div><label class="toggle"><input type="checkbox" id="set-DIARY_AUTO_ENABLED"><span class="toggle-slider"></span></label></div>
+                    <div class="settings-field"><label>日记模式</label><select id="set-DIARY_AUTO_MODE" class="input"><option value="next_day">次日整理（推荐）</option><option value="same_day">当天陆续</option></select></div>
+                    <div class="settings-field"><label>次日模式运行时间</label><input type="time" id="set-DIARY_AUTO_TIME" class="input"></div>
+                    <div class="settings-field"><label>当天模式静默时间（分钟）</label><input type="number" id="set-DIARY_AUTO_SILENCE_MINUTES" class="input" min="10" max="1440"></div>
+                    <div class="settings-field"><label>日记模型</label><input type="text" id="set-DIARY_MODEL" class="input"></div>
+                    <div class="settings-field"><label>最近一次结果</label><small id="diaryAutoLastResult" class="form-hint">尚未运行</small></div>
+                    <hr><h4>话题 / 待办</h4>
                     <div class="settings-field settings-toggle-row"><div><label>自动整理持续事项和待办</label><small class="form-hint">只看上次成功整理以后新增的聊天，不会每天重读全部历史。</small></div><label class="toggle"><input type="checkbox" id="set-CONTINUITY_AUTO_ORGANIZE_ENABLED"><span class="toggle-slider"></span></label></div>
                     <div class="settings-field"><label>自动整理检查周期</label><select id="set-CONTINUITY_AUTO_POLL_MINUTES" class="input"><option value="60">每小时</option><option value="360">每6小时</option><option value="720">每12小时</option><option value="1440">每天</option><option value="10080">每周</option></select></div>
                     <div class="settings-field"><label>聊天停止多久后再整理</label><select id="set-CONTINUITY_AUTO_SILENCE_MINUTES" class="input"><option value="30">30分钟</option><option value="60">1小时</option><option value="180">3小时</option><option value="360">6小时</option><option value="720">12小时</option></select><small class="form-hint">单次最多处理多少条仍由内部 batch 安全上限保护。</small></div>

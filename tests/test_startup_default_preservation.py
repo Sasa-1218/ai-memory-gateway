@@ -22,11 +22,13 @@ class StartupDefaultPreservationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("CONTINUITY_CONTEXT_ENABLED", initialized)
         self.assertNotIn("CONTINUITY_AUTO_POLL_MINUTES", initialized)
         self.assertNotIn("CONTINUITY_RECENT_DAYS", initialized)
-        self.assertEqual(config["DIARY_AUTO_SYNC_SUMMARY_ENABLED"], "true")
-        writer.assert_any_await("CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED", "true")
+        self.assertEqual(config["DIARY_AUTO_SYNC_SUMMARY_ENABLED"], "false")
+        self.assertEqual(config["DAILY_SUMMARY_AUTO_ENABLED"], "false")
+        self.assertEqual(config["DIARY_AUTO_ENABLED"], "false")
+        writer.assert_any_await("RORA_PRODUCT_AUTOMATION_V3_DEFAULTS_APPLIED", "true")
 
     async def test_completed_continuity_migration_does_not_write(self):
-        config = {"CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED": "true"}
+        config = {"RORA_PRODUCT_AUTOMATION_V3_DEFAULTS_APPLIED": "true"}
         writer = AsyncMock()
         with patch.object(main, "set_gateway_config", writer):
             self.assertEqual(

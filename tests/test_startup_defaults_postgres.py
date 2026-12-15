@@ -86,8 +86,10 @@ class StartupDefaultsPostgresTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["CONTINUITY_CONTEXT_ENABLED"], "false")
         self.assertEqual(stored["CONTINUITY_AUTO_POLL_MINUTES"], "37")
         self.assertEqual(stored["CONTINUITY_RECENT_DAYS"], "")
-        self.assertEqual(stored["DIARY_AUTO_SYNC_SUMMARY_ENABLED"], "true")
-        self.assertEqual(stored["CONTINUITY_V2_AUTOMATION_DEFAULTS_APPLIED"], "true")
+        self.assertEqual(stored["DIARY_AUTO_SYNC_SUMMARY_ENABLED"], "false")
+        self.assertEqual(stored["DAILY_SUMMARY_AUTO_ENABLED"], "false")
+        self.assertEqual(stored["DIARY_AUTO_ENABLED"], "false")
+        self.assertEqual(stored["RORA_PRODUCT_AUTOMATION_V3_DEFAULTS_APPLIED"], "true")
 
         async with self.pool.acquire() as conn:
             birthday = await conn.fetchrow(
@@ -124,6 +126,9 @@ class StartupDefaultsPostgresTests(unittest.IsolatedAsyncioTestCase):
             "EXPERIENCE_CARD_AUTO_SILENCE_MINUTES",
             "SHARED_RECALL_BUDGET_ENABLED",
             "SHARED_RECALL_MAX_CHARS", "SHARED_RECALL_CARD_MAX_CHARS",
+            "DAILY_SUMMARY_AUTO_ENABLED", "DAILY_SUMMARY_AUTO_TIME", "DAILY_SUMMARY_MODEL",
+            "DIARY_AUTO_ENABLED", "DIARY_AUTO_MODE", "DIARY_AUTO_TIME",
+            "DIARY_AUTO_SILENCE_MINUTES", "DIARY_MODEL",
         )
         original = {key: getattr(main, key) for key in keys}
         try:
@@ -144,6 +149,14 @@ class StartupDefaultsPostgresTests(unittest.IsolatedAsyncioTestCase):
                 "SHARED_RECALL_BUDGET_ENABLED": True,
                 "SHARED_RECALL_MAX_CHARS": 1000,
                 "SHARED_RECALL_CARD_MAX_CHARS": 500,
+                "DAILY_SUMMARY_AUTO_ENABLED": True,
+                "DAILY_SUMMARY_AUTO_TIME": "08:30",
+                "DAILY_SUMMARY_MODEL": "summary/model",
+                "DIARY_AUTO_ENABLED": True,
+                "DIARY_AUTO_MODE": "same_day",
+                "DIARY_AUTO_TIME": "10:15",
+                "DIARY_AUTO_SILENCE_MINUTES": 45,
+                "DIARY_MODEL": "diary/model",
             }))
             self.assertEqual(result["status"], "ok")
 
@@ -151,6 +164,8 @@ class StartupDefaultsPostgresTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stored["PUSH_NORMAL_MIN_MINUTES"], "240")
             self.assertEqual(stored["SHARED_RECALL_CARD_MAX_CHARS"], "200")
             self.assertEqual(stored["IO_CONTEXT_INGEST_INTERVAL_SECONDS"], "0")
+            self.assertEqual(stored["DAILY_SUMMARY_AUTO_TIME"], "08:30")
+            self.assertEqual(stored["DIARY_AUTO_MODE"], "same_day")
 
             # Simulate process defaults before startup restoration.
             main.PUSH_MAX_PER_DAY = 7
@@ -173,6 +188,11 @@ class StartupDefaultsPostgresTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(main.SUMMARY_ALERTS_ENABLED)
             self.assertTrue(main.EXPERIENCE_CARD_AUTO_GENERATE)
             self.assertTrue(main.SHARED_RECALL_BUDGET_ENABLED)
+            self.assertTrue(main.DAILY_SUMMARY_AUTO_ENABLED)
+            self.assertEqual(main.DAILY_SUMMARY_AUTO_TIME, "08:30")
+            self.assertTrue(main.DIARY_AUTO_ENABLED)
+            self.assertEqual(main.DIARY_AUTO_MODE, "same_day")
+            self.assertEqual(main.DIARY_AUTO_SILENCE_MINUTES, 45)
         finally:
             for key, value in original.items():
                 setattr(main, key, value)

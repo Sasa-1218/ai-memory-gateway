@@ -14,14 +14,15 @@
 ## 1. 当前版本与生产状态
 
 - 当前开发分支：`feature/rora-product-rework-2026-12-12`
-- 当前远端开发 HEAD：`4e23624586e7eceb8fb1ea11e02b5d001abc7ccb`（`Implement traceable Rora product workflows`）。
-- 该开发成果已 commit / push，但**尚未部署**；production 仍运行 `8d6fee6...`。
+- 分支建立点：`4db1ff94a98adb979efaf9c7635c5dea176e45ba`（`cac217...` 之后仅 docs-only）。
+- 2026-12-14 第一轮产品重构已 commit / push，代码 commit 为 `4e23624586e7eceb8fb1ea11e02b5d001abc7ccb`。
+- 2026-12-15 远程后续追加 production 摘要恢复/客户端诊断 docs-only 交接；本轮在这些文档之上收口摘要/日记上下文链，尚未部署。
 - 2026-12-12 开始本轮文档收口前，远端代码 HEAD：`cac2172154e2f6a9f35a13d9beb9641030ec932d`
 - `cac217...` 已经实际部署到 production；Codex 曾确认运行容器 `f1e9cfc04593`。
 - 当前用户结论：**cac217 的核心代码已经上线，但 Dashboard / Continuity / IO / 设置中心产品验收不通过。**
 - 用户于 2026-12-12 已明确确认 production **仅回滚代码/镜像**到旧稳定版本：
   `8d6fee6f902af669007b1430a0b7399d848e437a`
-- 该回滚状态目前来自用户确认；下一执行者开始工作时只需做一次服务器侧 revision 核对，不得因此重新跑完整部署审计。
+- 2026-12-15 只读 `docker ps` 显示的容器标签 `62655e528d81c73d6e6e254c6e335fee90738148` 与页首新交接一致：它是 8d6 基础镜像上的 summary-backfill / client-context-diagnostic 受控 hotfix 运行容器，不是本 feature 产品分支部署。
 - **重要：8d6fee6... 只是当前 production 稳定回退版本，不是下一版开发代码基线。**
 - 下一版功能开发必须继续基于 `cac2172154e2f6a9f35a13d9beb9641030ec932d` 的业务代码成果修改，不能从 8d6 重新建设。
 - 当前远端分支在 `cac217...` 之后的提交均为 docs-only；因此新开发分支应从当前远端 HEAD 建立以保留最新文档，但其业务代码树必须先核实与 `cac217...` 完全一致，然后在该代码上继续修改。
@@ -61,7 +62,20 @@
 - 本机 Chrome headless 将设定 390px 提升为实际 500px；CDP 精确视口路线两次失败后已按停止规则终止。精确 390px 仍需后续在可控浏览器环境复验。
 - production `io-perception-bridge` 当前没有可供 Gateway 调用的 HTTP refresh 入口；Gateway 已提供明确 503/保留旧快照行为，但“手工重新获取”真实部署接线仍是上线前缺口。
 - 历史资料只完成迁移程序和 dry-run 能力，未扫描、预览或写入 production 真实资料。
-- 当前代码未部署；production 仍运行旧 `8d6fee6...`。
+- 当前 feature 代码未部署；production 真实 revision 存在上述文档/容器标签差异，本轮不扩大审计。
+
+### 1.1.1 2026-12-15 feature 核心链路收口
+
+- 新增非破坏性 runtime summary selection：只对与 `summary_parts` 尾部按时间顺序严格完全匹配的 `summary_chunks` 做追溯；前缀按 legacy 原样保留，失配时完整 fallback，不猜测。
+- 已有 active daily summary 的日期由每日正式摘要替代其 chunks，超出“最近几天”窗口的已收口日期不重复注入；未收口 chunks 保留。
+- 日记不再被当作“近期连续摘要”注入；continuity context 只负责话题/待办，diagnostics 分开显示 legacy/daily/chunk/topic/todo 和 omitted 理由。
+- 8 轮主链已实际使用 `SUMMARY_CHUNK_PROMPT`，保留原请求、监控、失败保护、CAS 和 chunk+cursor 事务。
+- 已删除轮转后自动 summary->diary 运行链；兼容 key 默认 false，手工历史迁移工具保留。
+- 每日正式摘要、日记、话题/待办拆成三套独立开关/运行条件，前两者默认 false；旧 Shadow Push 默认 false 且有产品级暂停门。
+- 手工整理今天默认 `same_day`，历史日期默认 `next_day`，可在来源数量/分段/时间范围预览中切换。
+- 从日记整理候选改为可搜索下拉选择的用户链，不再要求手输数据库 ID。
+- IO bridge 已确认为现有 one-shot CLI，但无 HTTP 入口；已在仓库增加未部署的最小 HTTP wrapper 候选、隔离单测和部署设计。production bridge 仍未改动。
+- 390px 仍未重试；保留 500px browser PASS 的原有结论。
 
 ## 1.2 2026-12-15 production 摘要恢复尝试与回滚
 

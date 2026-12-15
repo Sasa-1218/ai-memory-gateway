@@ -424,17 +424,14 @@ async def restore_version(kind: str, item_id: int, version: int):
           _ids(snap.get("diary_entry_ids")),bool(snap.get("deleted_at")))
         return _todo(r)
 
-async def build_continuity_context_diagnostics(recent_days=2,max_chars=3500,include_topics=True,include_todos=True):
+async def build_continuity_context_diagnostics(recent_days=2,max_chars=3500,include_topics=True,include_todos=True,
+                                               summary_selection=None):
     recent_days=max(0,min(int(recent_days),30));max_chars=max(0,min(int(max_chars),20000))
     today=datetime.now(timezone(timedelta(hours=8))).date()
     start=today-timedelta(days=max(0,recent_days-1)) if recent_days else None
-    summaries=await list_diary_entries(start,today,100) if start else []
     topics=await list_topic_cards("active",30) if include_topics else []
     todos=((await list_todos("pending",60))+(await list_todos("needs_confirmation",30))) if include_todos else []
     candidates=[]
-    for x in reversed(summaries):
-      d=x["date_start"]+("至"+x["date_end"] if x["date_end"]!=x["date_start"] else "")
-      candidates.append(("summary",x.get("id"),"- "+d+("｜"+x["title"] if x["title"] else "")+": "+x["content"],d))
     for x in topics:
       candidates.append(("topic",x.get("id"),"- "+x["title"]+"："+(x["current_state"] or x["background"])+
         ("；下一步："+"、".join(x["next_steps"]) if x["next_steps"] else ""),None))
@@ -450,23 +447,38 @@ async def build_continuity_context_diagnostics(recent_days=2,max_chars=3500,incl
       else:
         omitted.append({"kind":kind,"id":item_id,"reason":"character_budget" if max_chars else "context_disabled"})
     grouped=[]
-    labels=(("summary","近期连续摘要"),("topic","持续主题当前状态"),("todo","待办与待确认"))
+    labels=(("topic","持续主题当前状态"),("todo","待办与待确认"))
     for kind,label in labels:
       lines=[x[2] for x in selected if x[0]==kind]
       if lines:grouped.append("<"+label+">\n"+"\n".join(lines)+"\n</"+label+">")
     text=head+"\n\n".join(grouped)+tail if grouped else ""
+    summary_selection=summary_selection or {}
     dates=[]
     for _,_,_,value in selected:
       if value and value not in dates:dates.append(value)
+    for item in summary_selection.get("selected",[]):
+      value=item.get("date") if isinstance(item,dict) else None
+      if value and value not in dates:dates.append(value)
+    summary_chars=sum(len(str(part)) for part in summary_selection.get("parts",[]))
+    summary_selected=list(summary_selection.get("selected",[]))
+    omitted.extend(summary_selection.get("omitted",[]))
+    omitted.append({"kind":"diary","reason":"not_injected_by_product_design"})
+    total_chars=len(text)+summary_chars
     return {
-      "text":text,"chars":len(text),"estimated_tokens":(len(text)+3)//4,
+      "text":text,"chars":len(text),"summary_chars":summary_chars,"total_context_chars":total_chars,
+      "estimated_tokens":(total_chars+3)//4,
       "beijing_today":today.isoformat(),"window_start":start.isoformat() if start else None,
       "window_end":today.isoformat(),"requested_days":recent_days,"included_dates":dates,
-      "selected":[{"kind":x[0],"id":x[1],"chars":len(x[2])} for x in selected],
-      "omitted":omitted,"candidate_counts":{"summary":len(summaries),"topic":len(topics),"todo":len(todos)},
+      "selected":summary_selected+[{"kind":x[0],"id":x[1],"chars":len(x[2])} for x in selected],
+      "summary_selection":summary_selection,
+      "omitted":omitted,"candidate_counts":{"diary":0,"topic":len(topics),"todo":len(todos),
+        "legacy_summary_prefix":int(summary_selection.get("legacy_prefix_count",0)),
+        "daily_summary":int(summary_selection.get("finalized_daily_summary_count",0)),
+        "summary_chunk":int(summary_selection.get("active_summary_chunk_count",0))},
     }
 
 
-async def build_continuity_context(recent_days=2,max_chars=3500,include_topics=True,include_todos=True):
-    result=await build_continuity_context_diagnostics(recent_days,max_chars,include_topics,include_todos)
+async def build_continuity_context(recent_days=2,max_chars=3500,include_topics=True,include_todos=True,
+                                   summary_selection=None):
+    result=await build_continuity_context_diagnostics(recent_days,max_chars,include_topics,include_todos,summary_selection)
     return result["text"]
