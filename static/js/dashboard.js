@@ -45,6 +45,9 @@ let experienceCards = [];
 let currentExperienceCardId = null;
 let experiencePreviewMessages = [];
 let memoryInspectorRunning = false;
+let organizeDrafts = [];
+let organizePollTimer = null;
+let organizeConfirming = false;
 
 const LAYER_NAMES = {
     1: '碎片',
@@ -1935,6 +1938,15 @@ async function doMerge() {
 // 整理弹窗
 // ============================================
 function openConsolidateModal() {
+    const selected = [...document.querySelectorAll('.mem-check:checked')]
+        .map(checkbox => parseInt(checkbox.value));
+    const selectedOption = document.getElementById('consolidateSelectedOption');
+    selectedOption.disabled = selected.length < 2;
+    selectedOption.textContent = '整理当前选中（' + selected.length + ' 条）';
+    document.getElementById('consolidateSelectedCount').textContent = selected.length;
+    document.getElementById('consolidateMode').value = selected.length >= 2 ? 'selected' : 'date';
+    updateConsolidateMode();
+    renderOrganizeDrafts();
     document.getElementById('consolidateModal').style.display = 'flex';
 }
 
@@ -1942,11 +1954,17 @@ function closeConsolidateModal() {
     document.getElementById('consolidateModal').style.display = 'none';
 }
 
+function updateConsolidateMode() {
+    const selectedMode = document.getElementById('consolidateMode').value === 'selected';
+    document.getElementById('consolidateSelectedFields').style.display = selectedMode ? '' : 'none';
+    document.getElementById('consolidateDateFields').style.display = selectedMode ? 'none' : '';
+}
+
 function formatDateInputLocal(date) {
     const y = date.getFullYear();
     const m = String(date.getMonth() + 1).padStart(2, '0');
     const d = String(date.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    return y + '-' + m + '-' + d;
 }
 
 function setConsolidateRange(range) {
@@ -1956,25 +1974,23 @@ function setConsolidateRange(range) {
     const start = new Date(today);
     const end = new Date(today);
 
-    if (range === 'today') {
-        // start/end already point at today.
-    } else if (range === 'yesterday') {
+    if (range === 'yesterday') {
         start.setDate(today.getDate() - 1);
         end.setDate(today.getDate() - 1);
     } else if (range === 'last7') {
         start.setDate(today.getDate() - 6);
-    } else if (range === 'all_fragments') {
-        const fragments = allMemories
-            .filter(m => (m.layer || 1) === 1 && m.is_active !== false && m.created_at)
-            .map(m => fmtTime(m.created_at).slice(0, 10))
+    } else if (range === 'all_active') {
+        const rows = allMemories
+            .filter(m => [1, 2].includes(Number(m.layer || 1)) && m.is_active !== false)
+            .map(m => String(m.event_date || (m.created_at ? fmtTime(m.created_at).slice(0, 10) : '')))
             .filter(Boolean)
             .sort();
-        if (fragments.length === 0) {
-            showManageMsg('info', '当前没有可整理的未归档碎片');
+        if (!rows.length) {
+            showManageMsg('info', '当前没有可整理的活跃碎片或事件');
             return;
         }
-        startEl.value = fragments[0];
-        endEl.value = fragments[fragments.length - 1];
+        startEl.value = rows[0];
+        endEl.value = rows[rows.length - 1];
         return;
     }
 
@@ -1982,69 +1998,236 @@ function setConsolidateRange(range) {
     endEl.value = formatDateInputLocal(end);
 }
 
-async function doConsolidate() {
-    const startDate = document.getElementById('consolidateDateStart').value;
-    const endDate = document.getElementById('consolidateDateEnd').value;
-    
-    if (!startDate || !endDate) { 
-        showManageMsg('error', '请选择开始和结束日期'); 
-        return; 
+function renderOrganizeDrafts() {
+    const container = document.getElementById('consolidateDrafts');
+    const confirmAllButton = document.getElementById('confirmAllOrganizeBtn');
+    const generateButton = document.getElementById('consolidateGenerateBtn');
+    const bulkCount = organizeDrafts.filter(draft => !draft.contains_core_source).length;
+    confirmAllButton.style.display = bulkCount ? '' : 'none';
+    confirmAllButton.disabled = organizeConfirming;
+    if (!generateButton.disabled) {
+        generateButton.textContent = organizeDrafts.length ? '重新生成' : '生成预览';
     }
-    if (startDate > endDate) {
-        showManageMsg('error', '开始日期不能晚于结束日期');
+    if (!organizeDrafts.length) {
+        container.innerHTML = '';
         return;
     }
-    
-    showManageMsg('info', '正在提交整理任务...');
-    closeConsolidateModal();
+    const disabled = organizeConfirming ? ' disabled' : '';
+    container.innerHTML = '<h4 style="margin-bottom:10px;">待确认草稿</h4>' +
+        organizeDrafts.map((draft, index) => {
+            const coreNotice = draft.contains_core_source ? ' · 含核心来源，需单独确认' : '';
+            const sourceCount = Array.isArray(draft.source_ids) ? draft.source_ids.length : 0;
+            const importanceText = draft.final_importance ?? draft.importance ?? 5;
+            const sourceMax = draft.source_importance_max ?? '?';
+            const error = draft.confirm_error
+                ? '<div style="color:var(--danger);margin-bottom:8px;">确认失败：' + escapeHtml(draft.confirm_error) + '</div>'
+                : '';
+            return '<div class="card" style="margin-bottom:10px;padding:14px;">' +
+                '<div style="display:flex;justify-content:space-between;gap:12px;margin-bottom:8px;">' +
+                '<strong>草稿 ' + (index + 1) + '</strong>' +
+                '<span style="color:var(--text-muted);font-size:13px;">' + sourceCount + ' 条来源 · 重要度 ' + importanceText +
+                '（来源最高 ' + sourceMax + '）' + coreNotice + '</span></div>' +
+                '<input class="form-input" style="margin-bottom:8px;" value="' + escapeHtml(draft.title || '') +
+                '" oninput="updateOrganizeDraft(' + index + ',\'title\',this.value)">' +
+                '<textarea class="form-input" rows="6" oninput="updateOrganizeDraft(' + index + ',\'content\',this.value)">' +
+                escapeHtml(draft.content || '') + '</textarea>' +
+                '<div style="margin-top:8px;color:var(--text-muted);font-size:12px;">来源 ID：' +
+                escapeHtml((draft.source_ids || []).join(', ')) + '</div>' +
+                error +
+                '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">' +
+                '<button class="btn btn-secondary btn-sm" onclick="skipOrganizeDraft(' + index + ')"' + disabled + '>跳过</button>' +
+                '<button class="btn btn-primary btn-sm" onclick="confirmOrganizeDraft(' + index + ')"' + disabled + '>确认</button>' +
+                '</div></div>';
+        }).join('');
+}
+
+function updateOrganizeDraft(index, field, value) {
+    if (!organizeDrafts[index]) return;
+    organizeDrafts[index][field] = value;
+}
+
+function skipOrganizeDraft(index) {
+    if (organizeConfirming) return;
+    organizeDrafts.splice(index, 1);
+    renderOrganizeDrafts();
+}
+
+function setOrganizeConfirming(confirming) {
+    organizeConfirming = confirming;
+    document.getElementById('consolidateGenerateBtn').disabled = confirming;
+    renderOrganizeDrafts();
+}
+
+async function submitOrganizeDraft(draft, explicitCoreConfirm = false) {
+    const payload = {
+        source_ids: draft.source_ids || [],
+        title: draft.title || '',
+        content: draft.content || '',
+        importance: draft.importance ?? 5,
+        final_importance: draft.final_importance ?? draft.importance ?? 5,
+        layer: draft.layer || 2,
+        confirm_core_source: explicitCoreConfirm
+    };
+    const resp = await fetch('/api/memories/merge', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+    });
+    return await resp.json();
+}
+
+async function confirmOrganizeDraft(index) {
+    if (organizeConfirming) return;
+    const draft = organizeDrafts[index];
+    if (!draft) return;
+    if (draft.contains_core_source && !confirm('这组草稿包含核心记忆来源。确认后核心来源会被归档并生成新版事件/核心记忆，继续吗？')) return;
+    delete draft.confirm_error;
+    setOrganizeConfirming(true);
+    try {
+        const data = await submitOrganizeDraft(draft, !!draft.contains_core_source);
+        if (data.error) {
+            draft.confirm_error = data.error;
+            showManageMsg('error', '❌ 确认失败：' + data.error);
+        } else {
+            organizeDrafts.splice(index, 1);
+            await loadMemories();
+            showManageMsg('success', '✅ 已确认草稿并合并 ' + data.merged + ' 条来源');
+        }
+    } catch (e) {
+        draft.confirm_error = e.message;
+        showManageMsg('error', '❌ 确认失败：' + e.message);
+    } finally {
+        setOrganizeConfirming(false);
+    }
+}
+
+async function confirmAllOrganizeDrafts() {
+    if (organizeConfirming || !organizeDrafts.length) return;
+    const bulkDrafts = organizeDrafts.filter(draft => !draft.contains_core_source);
+    if (!bulkDrafts.length) {
+        showManageMsg('info', '含核心来源的草稿必须逐条确认');
+        return;
+    }
+    if (!confirm('将确认 ' + bulkDrafts.length + ' 组普通草稿；含核心来源的草稿会保留待单独确认。继续？')) return;
+    setOrganizeConfirming(true);
+    const failed = [];
+    let confirmed = 0;
+    try {
+        for (const draft of bulkDrafts) {
+            try {
+                const data = await submitOrganizeDraft(draft, false);
+                if (data.error) {
+                    draft.confirm_error = data.error;
+                    failed.push(draft);
+                } else {
+                    confirmed++;
+                }
+            } catch (e) {
+                draft.confirm_error = e.message;
+                failed.push(draft);
+            }
+        }
+        organizeDrafts = organizeDrafts.filter(
+            draft => draft.contains_core_source || failed.includes(draft)
+        );
+        await loadMemories();
+        showManageMsg(
+            failed.length ? 'error' : 'success',
+            '已确认 ' + confirmed + ' 组' +
+            (failed.length ? '，' + failed.length + ' 组失败并保留' : '') +
+            (organizeDrafts.some(d => d.contains_core_source) ? '；含核心来源的草稿仍待单独确认' : '')
+        );
+    } finally {
+        setOrganizeConfirming(false);
+    }
+}
+
+async function doConsolidate() {
+    if (organizeConfirming) return;
+    const mode = document.getElementById('consolidateMode').value;
+    let payload;
+    if (mode === 'selected') {
+        const ids = [...document.querySelectorAll('.mem-check:checked')]
+            .map(checkbox => parseInt(checkbox.value));
+        if (ids.length < 2) {
+            showManageMsg('error', '请至少选择 2 条记忆');
+            return;
+        }
+        payload = {ids};
+    } else {
+        const startDate = document.getElementById('consolidateDateStart').value;
+        const endDate = document.getElementById('consolidateDateEnd').value;
+        if (!startDate || !endDate) {
+            showManageMsg('error', '请选择开始和结束日期');
+            return;
+        }
+        if (startDate > endDate) {
+            showManageMsg('error', '开始日期不能晚于结束日期');
+            return;
+        }
+        payload = {start_date: startDate, end_date: endDate};
+    }
+
+    if (organizeDrafts.length && !confirm('重新生成会丢弃当前未确认草稿，但不会改变数据库。继续？')) return;
+
+    const button = document.getElementById('consolidateGenerateBtn');
+    organizeDrafts = [];
+    renderOrganizeDrafts();
+    button.disabled = true;
+    button.textContent = '生成中...';
+    showManageMsg('info', '正在生成安全整理预览；此步骤不会归档来源。');
+
     try {
         const resp = await fetch('/api/memories/consolidate', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({start_date: startDate, end_date: endDate})
+            body: JSON.stringify(payload)
         });
         const data = await resp.json();
-        if (data.error) {
-            showManageMsg('error', '❌ ' + data.error);
-            return;
-        }
-        if (data.status === 'already_running') {
-            showManageMsg('info', '⏳ 整理任务正在运行中...');
-        } else {
-            showManageMsg('info', '⏳ 整理任务已启动，后台处理中...');
-        }
-        // 轮询状态
-        const pollInterval = setInterval(async () => {
+        if (data.error) throw new Error(data.error);
+
+        if (organizePollTimer) clearInterval(organizePollTimer);
+        organizePollTimer = setInterval(async () => {
             try {
                 const statusResp = await fetch('/api/memories/consolidate/status');
                 const status = await statusResp.json();
-                if (status.running) {
-                    showManageMsg('info', '⏳ 整理进行中（' + (status.started_at || '') + '）...');
-                } else {
-                    clearInterval(pollInterval);
-                    if (status.error) {
-                        showManageMsg('error', '❌ 整理失败: ' + status.error);
-                    } else if (status.result) {
-                        const r = status.result;
-                        if (r.status === 'no_fragments') {
-                            showManageMsg('info', '📝 该时间段没有需要整理的碎片记忆');
-                        } else if (r.status === 'ok') {
-                            showManageMsg('success', '✅ 整理完成！处理了 ' + r.fragments_processed + ' 条碎片，生成了 ' + r.events_created + ' 条事件记忆');
-                            loadMemories();
-                        } else if (r.status === 'error') {
-                            showManageMsg('error', '❌ ' + (r.error || '未知错误'));
-                        }
-                    }
+                if (status.running) return;
+                clearInterval(organizePollTimer);
+                organizePollTimer = null;
+                button.disabled = false;
+                button.textContent = '生成预览';
+                if (status.error) {
+                    showManageMsg('error', '❌ 整理预览失败：' + status.error);
+                    return;
                 }
-            } catch(e) {
-                clearInterval(pollInterval);
-                showManageMsg('error', '❌ 状态查询失败: ' + e.message);
+                const result = status.result || {};
+                if (result.status === 'no_memories') {
+                    showManageMsg('info', '该范围没有可整理的活跃碎片/事件。');
+                    return;
+                }
+                organizeDrafts = result.drafts || [];
+                renderOrganizeDrafts();
+                document.getElementById('consolidateModal').style.display = 'flex';
+                showManageMsg(
+                    'success',
+                    '✅ 已生成 ' + organizeDrafts.length + ' 组草稿；来源尚未归档。' +
+                    (result.split_retries ? ' 安全拆批重试 ' + result.split_retries + ' 次。' : '')
+                );
+            } catch (e) {
+                clearInterval(organizePollTimer);
+                organizePollTimer = null;
+                button.disabled = false;
+                button.textContent = '生成预览';
+                showManageMsg('error', '❌ 状态查询失败：' + e.message);
             }
         }, 3000);
-    } catch(e) {
+    } catch (e) {
+        button.disabled = false;
+        button.textContent = '生成预览';
         showManageMsg('error', '❌ ' + e.message);
     }
 }
+
 
 // ============================================
 // 清理归档碎片
