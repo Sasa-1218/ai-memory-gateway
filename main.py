@@ -854,6 +854,73 @@ def _dedupe_client_history_messages(messages, db_messages, protected_messages=()
     return retained, matched_indices
 
 
+def _insert_client_context_before_live_tail(
+    messages,
+    context_messages,
+    current_client_user=None,
+    trailing_client_assistant=None,
+    trailing_client_tools=(),
+):
+    """Insert transient client context after cached history and before the live tail.
+
+    Client injections such as Kelivo Worldbook entries must reach the model, but
+    they must not participate in A/B round counting or summary rotation. The
+    partition builder therefore sees only DB history plus the active user/tool
+    tail; this helper splices unmatched client context back afterwards.
+    """
+    if not context_messages:
+        return messages
+
+    result = list(messages or [])
+    insert_at = len(result)
+
+    # Normal user turn: build_partitioned_messages always appends the current
+    # user last (after time/memory augmentation), so place client context right
+    # before that final user message.
+    if current_client_user is not None:
+        for index in range(len(result) - 1, -1, -1):
+            if isinstance(result[index], dict) and result[index].get("role") == "user":
+                insert_at = index
+                break
+    else:
+        # Tool continuation: insert before the active assistant/tool tail so the
+        # client injection keeps its bottom-of-chat semantics without entering
+        # partition history. Match by tool_call_id because the DB copy may be
+        # the one that survived reconciliation.
+        active_tool_ids = {
+            m.get("tool_call_id")
+            for m in (trailing_client_tools or [])
+            if isinstance(m, dict) and m.get("tool_call_id")
+        }
+        if isinstance(trailing_client_assistant, dict):
+            active_tool_ids.update(
+                tc.get("id")
+                for tc in (trailing_client_assistant.get("tool_calls") or [])
+                if isinstance(tc, dict) and tc.get("id")
+            )
+        if active_tool_ids:
+            matching_indices = []
+            for index, message in enumerate(result):
+                if not isinstance(message, dict):
+                    continue
+                if message.get("role") == "tool" and message.get("tool_call_id") in active_tool_ids:
+                    matching_indices.append(index)
+                    continue
+                if message.get("role") == "assistant":
+                    message_tool_ids = {
+                        tc.get("id")
+                        for tc in (message.get("tool_calls") or [])
+                        if isinstance(tc, dict) and tc.get("id")
+                    }
+                    if message_tool_ids & active_tool_ids:
+                        matching_indices.append(index)
+            if matching_indices:
+                insert_at = min(matching_indices)
+
+    result[insert_at:insert_at] = [copy.deepcopy(m) for m in context_messages]
+    return result
+
+
 def _count_cache_breakpoints(value) -> int:
     if isinstance(value, dict):
         count = 1 if "cache_control" in value else 0
@@ -4943,6 +5010,27 @@ async def chat_completions(request: Request):
                 f"🔧 去重: 过滤{len(matched_history_indices)}条已由DB恢复的客户端user/assistant历史，"
                 f"保留{len(client_new_msgs)}条客户端新增/注入消息"
             )
+
+        # DB中没有匹配记录、且不属于当前user/当前工具assistant的user/assistant，
+        # 视为客户端瞬时上下文（Kelivo Worldbook等）。它们必须保留给上游，
+        # 但不能进入A/B轮数、摘要轮转或缓存分区hash。
+        client_context_msgs = [
+            m for m in client_new_msgs
+            if m.get("role") in ("user", "assistant")
+            and m is not current_client_user
+            and m is not trailing_client_assistant
+        ]
+        client_context_ids = {id(m) for m in client_context_msgs}
+        client_new_msgs = [
+            m for m in client_new_msgs
+            if id(m) not in client_context_ids
+        ]
+        if client_context_msgs:
+            print(
+                f"📖 客户端瞬时上下文: {len(client_context_msgs)}条，"
+                "从A/B历史分区中隔离，稍后按原顺序放回当前轮尾部"
+            )
+
         # 工具结果轮次处理：只处理请求尾部的当前工具链，并用tool_call_id验证。
         # 这同时覆盖“DB已保存assistant(tool_calls)”与“客户端结果先于后台持久化到达”的竞态。
         all_client_tools = [m for m in client_new_msgs if m.get("role") == "tool"]
@@ -4984,8 +5072,13 @@ async def chat_completions(request: Request):
                 client_new_msgs.append(current_client_user)
 
         if _context_snapshot is not None:
-            _context_snapshot.filter(messages, client_system_msgs + client_new_msgs, "partition",
-                                     len(db_msgs), cache_diag.get("history_read_mode"))
+            _context_snapshot.filter(
+                messages,
+                client_system_msgs + client_context_msgs + client_new_msgs,
+                "partition",
+                len(db_msgs),
+                cache_diag.get("history_read_mode"),
+            )
         all_msgs = client_system_msgs + db_msgs + client_new_msgs
         
         # 同步更新tool_messages，避免process_memories_background存重复的旧tool
@@ -4993,11 +5086,19 @@ async def chat_completions(request: Request):
         
         print(
             f"📦 分区模式: DB历史{len(db_msgs)}条({cache_diag.get('history_read_mode')}) + "
-            f"客户端system{len(client_system_msgs)}条 + 客户端消息{len(client_new_msgs)}条"
+            f"客户端system{len(client_system_msgs)}条 + "
+            f"客户端瞬时上下文{len(client_context_msgs)}条 + 客户端当前流{len(client_new_msgs)}条"
         )
         
         messages = await build_partitioned_messages(
             session_id, all_msgs, base_system_prompt, user_message, cache_diag=cache_diag
+        )
+        messages = _insert_client_context_before_live_tail(
+            messages,
+            client_context_msgs,
+            current_client_user=current_client_user,
+            trailing_client_assistant=trailing_client_assistant,
+            trailing_client_tools=trailing_client_tools,
         )
         body["messages"] = messages
     
