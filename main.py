@@ -61,6 +61,7 @@ from memory_inspector import (
     matched_terms,
 )
 from tool_chain import trailing_client_tool_chain, trailing_client_user, reconcile_active_tool_results
+from request_context_diagnostic import buffer as _context_diagnostic_buffer, NO_STORE as _context_no_store
 
 # ============================================================
 # 配置项 —— 全部从环境变量读取，部署时在云平台面板里设置
@@ -4752,6 +4753,9 @@ async def chat_completions(request: Request):
         or debug_fresh_session
     )
     
+    _context_snapshot = (_context_diagnostic_buffer.begin(messages)
+                         if CLIENT_SYSTEM_CAPTURE and not skip_conversation_log else None)
+
     # ---------- 提取用户最新消息 ----------
     user_message = ""
     user_content = None
@@ -4897,6 +4901,9 @@ async def chat_completions(request: Request):
             if trailing_user:
                 client_new_msgs.append(trailing_user)
 
+        if _context_snapshot is not None:
+            _context_snapshot.filter(messages, client_system_msgs + client_new_msgs, "partition",
+                                     len(db_msgs), cache_diag.get("history_read_mode"))
         all_msgs = client_system_msgs + db_msgs + client_new_msgs
         
         # 同步更新tool_messages，避免process_memories_background存重复的旧tool
@@ -4914,8 +4921,11 @@ async def chat_completions(request: Request):
     
     else:
         # ---------- 原有逻辑：system prompt + 记忆注入 ----------
+        _context_original = messages
         if not CLIENT_SYSTEM_PASSTHROUGH:
             messages = [m for m in messages if m.get("role") != "system"]
+        if _context_snapshot is not None:
+            _context_snapshot.filter(_context_original, messages, "legacy")
         memory_block = ""
         if MEMORY_ENABLED and MEMORY_EXTRACT_ENABLED and user_message:
             memory_block = await build_system_prompt_with_memories(user_message)
@@ -4956,6 +4966,9 @@ async def chat_completions(request: Request):
     cache_diag["api_provider"] = _api_provider_label(API_BASE_URL)
     cache_diag.setdefault("constructed_breakpoints", _count_cache_breakpoints(body.get("messages", [])))
     
+    if _context_snapshot is not None:
+        _context_snapshot.put("constructed", body.get("messages", []))
+
     # ---------- 上游消息结构兜底 ----------
     # DB/客户端若遗留不完整的 assistant(tool_calls) → tool 链，OpenAI 会直接 400。
     # 在真正发出请求前做最后一次结构校验与修复。
@@ -5005,6 +5018,8 @@ async def chat_completions(request: Request):
     if debug_keys:
         print(f"📡 推理字段: {debug_keys}", flush=True)
     
+    if _context_snapshot is not None:
+        _context_diagnostic_buffer.publish(_context_snapshot, model, cache_diag.get("mode"), body.get("messages", []))
     if is_stream:
         return StreamingResponse(
             stream_and_capture(headers, body, session_id, user_message, model, original_messages, skip_conversation_log, tool_messages, cache_diag=cache_diag, user_content=user_content),
@@ -7763,13 +7778,39 @@ async def get_settings():
 @app.get("/api/client-system-diagnostic")
 async def get_client_system_diagnostic():
     """Return only the most recently captured client system payload."""
-    return {
+    return JSONResponse({
         "status": "ok",
         "passthrough": CLIENT_SYSTEM_PASSTHROUGH,
         "capture_enabled": CLIENT_SYSTEM_CAPTURE,
         "last": _last_client_system_capture,
         "request_outline": _last_client_request_capture,
-    }
+    }, headers=_context_no_store)
+
+
+@app.get("/api/client-request-diagnostics")
+async def list_client_request_diagnostics():
+    return JSONResponse({"capture_enabled": CLIENT_SYSTEM_CAPTURE,
+                         "records": _context_diagnostic_buffer.list()},
+                        headers=_context_no_store)
+
+
+@app.get("/api/client-request-diagnostics/{request_id}/{stage}")
+async def get_client_request_diagnostic(request_id: str, stage: str):
+    snap = _context_diagnostic_buffer.get(request_id)
+    if snap is None or stage not in ("raw", "filter", "constructed", "final"):
+        return JSONResponse({"error": "snapshot or stage not found"}, status_code=404,
+                            headers=_context_no_store)
+    if stage not in snap.parts:
+        return JSONResponse({"meta": snap.meta(), "omitted": snap.omitted.get(stage, "not_captured")},
+                            headers=_context_no_store)
+    return JSONResponse({"meta": snap.meta(), "value": json.loads(snap.parts[stage])},
+                        headers=_context_no_store)
+
+
+@app.delete("/api/client-request-diagnostics")
+async def clear_client_request_diagnostics():
+    _context_diagnostic_buffer.clear()
+    return JSONResponse({"status": "ok"}, headers=_context_no_store)
 
 
 @app.put("/api/settings")
