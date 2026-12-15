@@ -54,6 +54,7 @@ from experience_cards import (
     validate_generated_cards,
 )
 from memory_extractor import extract_memories, score_memories, get_memory_config, _apply_memory_thinking_option
+import memory_consolidator
 from memory_inspector import (
     build_injection_preview,
     lexical_score,
@@ -7076,55 +7077,86 @@ async def consolidate_memories_for_date_range(start_date, end_date):
 
 @app.post("/api/memories/consolidate")
 async def api_manual_consolidate(request: Request):
-    """手动触发整理（异步，立即返回）
-    
-    Body:
-        start_date: 开始日期（YYYY-MM-DD 格式）
-        end_date: 结束日期（YYYY-MM-DD 格式）
-        或
-        date: 单个日期（兼容旧版）
-    """
-    from datetime import date as date_type
-    
+    """Generate editable memory-organization drafts without changing memory state."""
     if not MEMORY_ENABLED:
         return {"error": "记忆系统未启用"}
-    
     if _consolidate_status.get("running"):
-        return {"status": "already_running", "started_at": _consolidate_status.get("started_at")}
-    
-    data = await request.json()
-    
-    # 解析日期参数
-    if "date" in data and "start_date" not in data:
-        start_date = datetime.strptime(data["date"], "%Y-%m-%d").date()
-        end_date = start_date
+        return {
+            "status": "already_running",
+            "started_at": _consolidate_status.get("started_at"),
+        }
+
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"error": "请求体必须是 JSON"})
+    if not isinstance(data, dict):
+        return JSONResponse(status_code=400, content={"error": "请求体必须是 JSON 对象"})
+
+    memory_ids = data.get("ids")
+    if memory_ids is not None:
+        if (
+            not isinstance(memory_ids, list)
+            or len(memory_ids) < 2
+            or len(set(memory_ids)) != len(memory_ids)
+            or any(isinstance(mid, bool) or not isinstance(mid, int) for mid in memory_ids)
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={"error": "ids 必须是至少 2 个不重复整数"},
+            )
+        rows = await get_memories_by_ids_readonly(memory_ids)
+        by_id = {int(row["id"]): row for row in rows}
+        if any(mid not in by_id for mid in memory_ids):
+            return JSONResponse(status_code=400, content={"error": "存在不存在的记忆ID"})
+        if any(not by_id[mid].get("is_active") for mid in memory_ids):
+            return JSONResponse(status_code=400, content={"error": "只能整理仍然活跃的记忆"})
+        memories = [by_id[mid] for mid in memory_ids]
+        label = f"已选 {len(memories)} 条"
+
+        async def build_preview():
+            return await memory_consolidator.preview_memories(memories)
     else:
-        start_date_str = data.get("start_date")
-        end_date_str = data.get("end_date")
-        
-        if not start_date_str or not end_date_str:
-            return {"error": "请提供开始和结束日期"}
-        
-        start_date = datetime.strptime(start_date_str, "%Y-%m-%d").date()
-        end_date = datetime.strptime(end_date_str, "%Y-%m-%d").date()
-        
-        if start_date > end_date:
-            return {"error": "开始日期不能晚于结束日期"}
-    
-    async def _run():
-        _consolidate_status.update({"running": True, "started_at": f"{start_date}~{end_date}", "result": None, "error": None})
         try:
-            result = await consolidate_memories_for_date_range(start_date, end_date)
-            _consolidate_status["result"] = result
-            print(f"[manual/consolidate] 整理 {start_date}~{end_date}: {result}")
-        except Exception as e:
-            _consolidate_status["error"] = str(e)
-            print(f"[manual/consolidate] 整理 {start_date}~{end_date} 失败: {e}")
+            if "date" in data and "start_date" not in data:
+                start_date = datetime.strptime(data["date"], "%Y-%m-%d").date()
+                end_date = start_date
+            else:
+                start_text = data.get("start_date")
+                end_text = data.get("end_date")
+                if not start_text or not end_text:
+                    return JSONResponse(
+                        status_code=400,
+                        content={"error": "请提供已选记忆，或开始和结束日期"},
+                    )
+                start_date = datetime.strptime(start_text, "%Y-%m-%d").date()
+                end_date = datetime.strptime(end_text, "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            return JSONResponse(status_code=400, content={"error": "日期格式必须是 YYYY-MM-DD"})
+        if start_date > end_date:
+            return JSONResponse(status_code=400, content={"error": "开始日期不能晚于结束日期"})
+        label = f"{start_date}~{end_date}"
+
+        async def build_preview():
+            return await memory_consolidator.preview_date_range(start_date, end_date)
+
+    async def _run():
+        _consolidate_status.update({
+            "running": True,
+            "started_at": label,
+            "result": None,
+            "error": None,
+        })
+        try:
+            _consolidate_status["result"] = await build_preview()
+        except Exception as exc:
+            _consolidate_status["error"] = str(exc)
+            print(f"[memory-organize-preview] failed label={label}: {exc}", flush=True)
         finally:
             _consolidate_status["running"] = False
-    
+
     asyncio.create_task(_run())
-    return {"status": "started", "start_date": str(start_date), "end_date": str(end_date)}
+    return {"status": "started", "started_at": label}
 
 
 @app.get("/api/memories/consolidate/status")
@@ -7148,22 +7180,54 @@ async def api_promote_to_core(memory_id: int, request: Request):
 
 @app.post("/api/memories/merge")
 async def api_merge_memories(request: Request):
-    """手动合并多条记忆"""
+    """Confirm one editable organization draft and atomically archive its sources."""
     if not MEMORY_ENABLED:
         return {"error": "记忆系统未启用"}
-    
+
     data = await request.json()
-    memory_ids = data.get("ids", [])
+    memory_ids = data.get("source_ids", data.get("ids", []))
     new_title = data.get("title", "")
     new_content = data.get("content", "")
-    importance = data.get("importance", 5)
+    importance = data.get("final_importance", data.get("importance", 5))
     layer = data.get("layer", 2)
-    
-    if not memory_ids or not new_content:
-        return {"error": "请提供记忆ID列表和合并后内容"}
-    
-    new_id = await merge_memories(memory_ids, new_title, new_content, importance, layer)
-    return {"status": "ok", "new_id": new_id, "merged": len(memory_ids)}
+
+    if (
+        not isinstance(memory_ids, list)
+        or not memory_ids
+        or any(isinstance(mid, bool) or not isinstance(mid, int) for mid in memory_ids)
+        or len(set(memory_ids)) != len(memory_ids)
+        or not str(new_content).strip()
+    ):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "请提供有效且不重复的来源ID和合并后内容"},
+        )
+
+    sources = await get_memories_by_ids_readonly(memory_ids)
+    by_id = {int(row["id"]): row for row in sources}
+    if any(mid not in by_id for mid in memory_ids):
+        return JSONResponse(status_code=400, content={"error": "来源记忆不存在"})
+    if any(not by_id[mid].get("is_active") for mid in memory_ids):
+        return JSONResponse(status_code=409, content={"error": "来源状态已变化，请重新生成草稿"})
+    contains_core = any(int(by_id[mid].get("layer") or 1) == 3 for mid in memory_ids)
+    if contains_core and data.get("confirm_core_source") is not True:
+        return JSONResponse(
+            status_code=409,
+            content={"error": "草稿包含核心记忆来源，需要单独明确确认"},
+        )
+
+    try:
+        new_id = await merge_memories(
+            memory_ids, new_title, new_content, importance, layer
+        )
+    except ValueError as exc:
+        return JSONResponse(status_code=409, content={"error": str(exc)})
+    return {
+        "status": "ok",
+        "new_id": new_id,
+        "merged": len(memory_ids),
+        "importance_floor": max(int(by_id[mid].get("importance") or 1) for mid in memory_ids),
+    }
 
 
 @app.post("/api/memories/check-duplicate")
